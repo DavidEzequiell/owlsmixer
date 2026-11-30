@@ -1,29 +1,37 @@
-# 🦉 Owls 3D Mixer (`v0.0.91`)
+# 🦉 Owls 3D Mixer (`v0.0.93`)
 
 Mezclador visual 3D en tiempo real para **Ableton Live** basado en los principios de *The Art of Mixing* de David Gibson. Corre en el navegador vía **AbletonJS** (y también incluye **Modo Demo / Sandbox** offline) sincronizando bidireccionalmente paneo, volumen, envíos, EQ, colores, nombres y transporte con tu sesión de Live.
 
 ---
 
-## ✨ Novedades principales (`v0.0.8` → `v0.0.91`)
+## ✨ Novedades (`v0.0.92` → `v0.0.93`)
 
-- **Interfaz estilo DAW, Master Meter L/R & Dock limpio:** Menús superiores organizados (*Archivo* con perfiles recientes y `.json`, *Edición*, *Ventanas*, *⚙ Opciones* categorizadas, *Ayuda* / *Acerca de* con homenaje VHS '97), popover compacto `? Atajos`, vúmetro **Master L/R** en barra superior, `DRY` en el dock inferior y `❄ Congelar pulso meters` dentro de `👁 Capas ▾`.
-- **Interacción 3D fina:** La rueda del mouse solo edita parámetros de una esfera si **ya está seleccionada** (si no, hace zoom normal); clic en el fondo vacío deselecciona; **doble clic** en una o varias esferas activa **Focus + Solo temporal** (clic derecho en el fondo o `Esc` restaura cámara y Solos previos); **menú contextual** con clic derecho sobre cualquier esfera; y jaula visual `🔒` para pistas bloqueadas.
-- **Sidebar reordenable, Buses unificados & Pistas vacías:** Bloques arrastrables (`⋮⋮`) con orden persistente, cabecera unificada Bus/Grupo, **grupos virtuales no destructivos** (las pistas permanecen también en su Bus real de Ableton), buscador `Ctrl+F`, feedback detallado en `⚡ Quick EQ Gibson` y opción en Preferencias para **ocultar pistas vacías automáticamente**.
-- **Panel `Espacio & LUFS` rediseñado (anti-loop):** Separación entre métricas/balance espectral en 4 bandas y el asistente de colisiones, con preview explícita de acciones (`✂ EQ`, `↔ Pan origen → destino`, `⬇ Duck`), botón `⇄ Invertir` prioridad, atenuación para pistas de ambiente/reverb y botón `✕` para ignorar choques intencionales.
-- **Escenas / Timeline & Reverb Multi-Return:** Compás editable/arrastrable (`C.40`), mini-timeline visual con cabezal en vivo, toggle **`🔗 Sync` de Locators** con Ableton Live, soporte para **FabFilter Pro-R / Pro-R 2** y selector de **múltiples Return Tracks**.
-- **SVGs por rol adaptados por Skin & 6 Skins completos:** Iconos vectoriales en la cara frontal de cada esfera adaptados al estilo de cada skin (*Gibson Dark*, *Art of Mixing '97*, *Winamp 2.91 Classic*, *Ableton Live 12*, *Macintosh Classic* y *YouTube Classic 2011–2013*), templates de color sincronizados con `color_index` de Live, presets relativos, calidad gráfica 3D (*Rendimiento / Balanceado / Studio Ultra*) y autoguardado por sesión.
+### `v0.0.93` — Modo Macro (Buses & Stems)
+- **Vista Macro (`Mix 3D` | `Macro` | `EQ Window`):** En **Macro**, colapsa pistas hijas y muestra en el escenario 3D únicamente **Buses reales de Ableton** (con anillo orbital y conteo de pistas), **Grupos Virtuales** sintetizados por promedio ponderado en tiempo real, pistas sueltas y la pista **`REF`** diferenciada.
+- **Control bidireccional en Macro:** Mover/editar un **Bus real** controla directo el Bus en Live preservando el balance interno de sus hijas; mover un **Grupo Virtual** aplica un **delta proporcional/relativo** a sus pistas hijas desbloqueadas (respetando `🔒` e `isReference`) con soporte completo de **`Ctrl+Z` / `Ctrl+Y`**.
+- **Drill-Down + Fantasmas de Contexto:** Doble clic sobre una Macro-esfera (o botón `⤢` / `Entrar / Expandir Stem` desde Sidebar, Inspector o menú contextual) abre ese Stem puntual en el cubo 3D con barra breadcrumb (`← Volver a Macro` / `Esc`) y opción de ver el resto de los Stems como **fantasmas semitransparentes no interactivos** de fondo.
+- **Coherencia Psicoacústica Macro vs Micro:** `Espacio & LUFS` evita el doble conteo entre Buses e hijas; en **Macro** analiza colisiones y balance entre Stems/Buses, y en **Drill-Down** analiza las pistas hijas del Stem con alertas cruzadas (`vs Stem`) contra los demás Buses.
+- **Quick `⇄ A/B Ref`:** Botón rápido junto a los Bancos `A–D` (visible cuando existe una pista `🎯 Ref`) para alternar en 1 clic entre escuchar la mezcla o la Referencia en Solo sin perder tus Solos/Mutes previos.
+
+### `v0.0.92` — Templates, Remap, Referencia (`REF`) & Adapters
+- **Nuevo Proyecto desde Template:** Creación guiada de pistas Audio/MIDI en Live sets vacíos (con desvío a Remap si ya hay contenido) y equivalencia en Modo Demo.
+- **Asistente Remapear Pistas:** Tabla editable con plugins detectados (`EQ` / `Pro-Q` / `EQ3` / `CMP` / `SC` / `Reverb`), sugerencias inteligentes y modo seguro (solo identidad visual/roles) u opt-in para aplicar posiciones del template.
+- **Pista de Referencia (`🎯 Ref`):** Badge `REF`, persistencia en autoguardado/snapshots y exclusión estricta de colisiones, ocupación 3D, presets y `DRY`.
+- **Adapters & Coherencia 3D:** Soporte bidireccional en **FabFilter Pro-Q 3** (`Used + Enabled` y 9 shapes), **Pro-R / Pro-R 2**, **EQ Three**, detección de VSTs sin `Configure`, separación real entre `Aire Z` y `Tilt Y`, y slots seguros para `Carve`.
 
 ---
 
 ## 🎛️ Funcionalidades clave
 
-- **Escenario 3D calibrado (X / Y / Z):**
+- **Escenario 3D calibrado (X / Y / Z) + Modo Macro:**
   - **X:** Paneo (`L ↔ R`).
-  - **Y:** Frecuencia (`20 Hz – 20 kHz`) con Tilt EQ en vivo sobre EQ Eight / Pro-Q / EQ Three.
+  - **Y:** Frecuencia (`20 Hz – 20 kHz`) con Tilt EQ en vivo sobre EQ Eight / FabFilter Pro-Q / EQ Three.
   - **Z:** 3 modos conmutables — *Gibson* (6 niveles logarítmicos en dB), *True Depth* (Volumen + Reverb inverso + Aire High-Shelf) y *Espacial* (Send A).
+  - **Macro & Drill-Down:** Navegación por Stems/Buses en sesiones grandes con fantasmas de contexto y edición granular por Bus.
+- **Interfaz DAW, Skins & Sidebar:** Menús superiores estilo DAW, Master Meter L/R, 6 Skins (*Gibson Dark*, *Art of Mixing '97*, *Winamp 2.91*, *Ableton Live 12*, *Macintosh Classic*, *YouTube Classic*), bloques reordenables, buscador `Ctrl+F`, Focus + Solo temporal (doble clic) y menú contextual sobre esferas.
 - **EQ Window 3D (`E`) & Quick EQ:** Edición visual de las 7 franjas de Gibson directamente sobre Ableton EQ Eight / FabFilter Pro-Q + recetas base por rol.
 - **Motor Psicoacústico (`Espacio & LUFS`):** Estimador Short-Term LUFS del Master por envolvente, ocupación de la caja 3D, detección de enmascaramiento (*Solar Eclipse* en escala Bark + BMLD + DRR) y carving quirúrgico en EQ / Pan / Sidechain Compressor.
-- **Bancos `A / B / C / D`, Escenas / Timeline y Snapshots `.json`:** Guardá hasta 4 mezclas, automatizá cambios por compás/Locators de Ableton y exportá o cargá sesiones completas.
+- **Bancos `A / B / C / D`, `⇄ A/B Ref`, `DRY`, Escenas / Timeline & Snapshots `.json`:** Guardá hasta 4 mezclas, compará contra tu referencia, automatizá cambios por compás/Locators de Ableton y exportá o cargá sesiones con autoguardado local por proyecto.
 - **Auto-Size & Modo Demo:** Escala dinámica por Crest Factor + cortes `<300 Hz`, más sesión Sandbox interactiva para probar todo sin Ableton abierto.
 
 ---
@@ -38,8 +46,7 @@ Mezclador visual 3D en tiempo real para **Ableton Live** basado en los principio
 
 ---
 
-## 🗺️ Rumbo a `v0.1.0` & `v0.2.0`
+## 🗺️ Rumbo a `v0.0.94` & `v0.2.0`
 
-- **`v0.0.92` *(si aplica)*:** Ajustes puntuales tras testing de `v0.0.91` en mezcla real con Ableton Live.
-- **`v0.1.0` — Modo Macro (Buses & Stems en 3D):** Vista Macro para posicionar Buses/Stems principales en 3D con *drill-down* / expansión de sub-pistas sin saturar sesiones grandes y detección de colisiones Macro vs Micro.
-- **`v0.2.0` — Puente VST3 / C++ (JUCE):** Medición real de audio PCM y espectro FFT por pista para reemplazar las estimaciones por envolvente de `output_meter` de AbletonJS.
+- **`v0.0.94` — Captura de audio real (Web Audio Loopback):** Análisis espectral/FFT y medición LUFS real sobre señal capturada en el navegador, comparación espectral contra Pista de Referencia (`REF`) y Auto-Scan.
+- **`v0.2.0` — Puente VST3 / C++ (JUCE):** Medición real de audio PCM y espectro FFT por pista directamente desde el DAW para reemplazar las estimaciones por envolvente de `output_meter` de AbletonJS.
