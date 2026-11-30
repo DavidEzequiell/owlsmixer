@@ -48,31 +48,40 @@
   </div>
 
   <!-- Viewport 3D -->
+  <!-- Viewport 3D -->
   <div id="viewport">
-    <!-- BARRA SUPERIOR: Zonas separadas por responsabilidad -->
+    <!-- BARRA SUPERIOR ESTILO DAW -->
     <div class="hud-top">
-      <!-- ZONA 1: Transporte & Estado DAW -->
-      <div class="toolbar-pill" aria-label="Transporte DAW">
-        <span class="status-cluster">
-          <span id="status-dot" class="dot"></span>
-          <span id="status-text">Conectando...</span>
-        </span>
-        <span class="pill-sep"></span>
-        <button id="btn-play" class="btn-ghost" title="Play / Pause (Space)">▶ Play</button>
-        <button id="btn-rescan" class="btn-icon" title="Re-escanear pistas y Return A">↻</button>
-        <span class="pill-sep"></span>
-        <button id="btn-undo" class="btn-icon" title="Deshacer (Ctrl+Z)" disabled>↶</button>
-        <button id="btn-redo" class="btn-icon" title="Rehacer (Ctrl+Y)" disabled>↷</button>
-      </div>
+      <!-- ZONA 1A: Menús DAW (Archivo, Edición, Ventanas, Opciones, Ayuda) -->
+      <div class="toolbar-pill daw-menu-pill" aria-label="Menú principal">
+        <div class="top-dropdown" id="file-dropdown">
+          <button id="btn-file-menu" class="btn-ghost" title="Sesión, exportar/cargar y perfiles recientes">Archivo ▾</button>
+          <div id="file-popover" class="top-popover hidden">
+            <div class="dock-popover-title">Sesión de Mezcla</div>
+            <button id="btn-save-mix" class="menu-item-btn"><span>💾 Guardar Mix (.json)</span></button>
+            <button id="btn-load-mix" class="menu-item-btn"><span>📂 Cargar Mix (.json)</span></button>
+            <input id="file-load-mix" type="file" accept=".json" class="hidden" />
+            <div class="dock-popover-sep"></div>
+            <div class="dock-popover-title">Perfiles autoguardados</div>
+            <div id="recent-profiles-list" class="recent-profiles-list"></div>
+            <div class="dock-popover-sep"></div>
+            <button id="btn-menu-rescan" class="menu-item-btn"><span>↻ Re-escanear sesión</span></button>
+            <button id="btn-menu-startscreen" class="menu-item-btn"><span>🖥 Pantalla de inicio</span></button>
+          </div>
+        </div>
 
-      <div class="hud-spacer"></div>
+        <div class="top-dropdown" id="edit-dropdown">
+          <button id="btn-edit-menu" class="btn-ghost" title="Historial y selección">Edición ▾</button>
+          <div id="edit-popover" class="top-popover hidden">
+            <button id="btn-menu-undo" class="menu-item-btn"><span>↶ Deshacer</span><kbd>Ctrl+Z</kbd></button>
+            <button id="btn-menu-redo" class="menu-item-btn"><span>↷ Rehacer</span><kbd>Ctrl+Y</kbd></button>
+            <div class="dock-popover-sep"></div>
+            <button id="btn-menu-deselect" class="menu-item-btn"><span>☐ Deseleccionar pistas</span><kbd>Esc</kbd></button>
+          </div>
+        </div>
 
-      <!-- ZONA 2A: Presets -->
-      <!-- ZONA 2A: Presets & Ventanas -->
-      <div class="toolbar-pill" aria-label="Presets y Ventanas">
-        <button id="btn-open-presets" class="primary">🎛 Presets</button>
         <div class="top-dropdown" id="windows-dropdown">
-          <button id="btn-windows-menu" class="btn-toggle" title="Mostrar u ocultar ventanas flotantes y paneles de la sidebar">🪟 Ventanas ▾</button>
+          <button id="btn-windows-menu" class="btn-ghost" title="Mostrar u ocultar ventanas flotantes y paneles">Ventanas ▾</button>
           <div id="windows-popover" class="top-popover hidden">
             <div class="dock-popover-title">Ventanas Flotantes</div>
             <label class="layer-toggle-item">
@@ -81,7 +90,7 @@
             </label>
             <label class="layer-toggle-item">
               <input type="checkbox" data-win-toggle="reverb" />
-              <span>🌊 Return A · Reverb 3D</span>
+              <span>🌊 Return · Reverb 3D</span>
             </label>
             <label class="layer-toggle-item">
               <input type="checkbox" data-win-toggle="scenes" />
@@ -105,26 +114,95 @@
             <button id="btn-reset-windows" class="mini-btn" style="width:100%">↺ Restablecer posiciones</button>
           </div>
         </div>
+
+        <button id="btn-settings" class="btn-ghost" title="Preferencias, Skins y Colores">⚙ Opciones</button>
+
+        <div class="top-dropdown" id="help-dropdown">
+          <button id="btn-help-menu" class="btn-ghost" title="Atajos, manual y versión">Ayuda ▾</button>
+          <div id="help-popover" class="top-popover hidden">
+            <button id="btn-help-shortcuts" class="menu-item-btn"><span>⌨ Atajos rápidos</span></button>
+            <button id="btn-help-manual" class="menu-item-btn"><span>📖 Instrucciones</span></button>
+            <button id="btn-help-guide" class="menu-item-btn"><span>📚 Guía del Libro (Gibson)</span></button>
+            <div class="dock-popover-sep"></div>
+            <button id="btn-help-about" class="menu-item-btn"><span>ℹ Acerca de Owls 3D Mixer</span></button>
+          </div>
+        </div>
       </div>
 
-      <!-- ZONA 2B: Bancos A/B/C/D, Bypass DRY & Snapshots -->
-      <div class="toolbar-pill" aria-label="Bancos y Acciones de Mix">
+      <!-- ZONA 1B: Transporte & Estado DAW -->
+      <div class="toolbar-pill" aria-label="Transporte DAW">
+        <span class="status-cluster">
+          <span id="status-dot" class="dot"></span>
+          <span id="status-text">Conectando...</span>
+        </span>
+        <span class="pill-sep"></span>
+        <button id="btn-play" class="btn-ghost" title="Play / Pause (Space)">▶ Play</button>
+        <button id="btn-rescan" class="btn-icon" title="Re-escanear pistas y Returns">↻</button>
+        <span class="pill-sep"></span>
+        <button id="btn-undo" class="btn-icon" title="Deshacer (Ctrl+Z)" disabled>↶</button>
+        <button id="btn-redo" class="btn-icon" title="Rehacer (Ctrl+Y)" disabled>↷</button>
+      </div>
+
+      <div class="hud-spacer"></div>
+
+      <!-- ZONA 2A: Master L/R Visual -->
+      <div
+        id="btn-master-meter"
+        class="toolbar-pill master-meter-pill"
+        role="button"
+        tabindex="0"
+        title="Master L/R · Clic para abrir Espacio & LUFS"
+      >
+        <span class="toolbar-label">Master</span>
+        <div class="master-bars-col">
+          <div class="master-bar-row">
+            <span class="master-ch">L</span>
+            <div class="master-bar-track"><div id="hud-meter-l" class="master-bar-fill"></div></div>
+          </div>
+          <div class="master-bar-row">
+            <span class="master-ch">R</span>
+            <div class="master-bar-track"><div id="hud-meter-r" class="master-bar-fill"></div></div>
+          </div>
+        </div>
+        <span id="hud-master-db" class="master-db-readout">-- dB</span>
+        <span id="hud-master-clip" class="clip-badge hidden">CLIP</span>
+      </div>
+
+      <!-- ZONA 2B: Presets & Bancos A/B/C/D -->
+      <div class="toolbar-pill" aria-label="Presets y Bancos de Mix">
+        <button id="btn-open-presets" class="primary">🎛 Presets</button>
         <div class="segmented" id="mix-banks-group" title="Clic: Guardar/Cargar banco · Shift+Clic o Clic Der: Sobreescribir">
           <button data-bank="A" class="bank-btn">A</button>
           <button data-bank="B" class="bank-btn">B</button>
           <button data-bank="C" class="bank-btn">C</button>
           <button data-bank="D" class="bank-btn">D</button>
         </div>
-        <button id="btn-dry-bypass" class="btn-toggle" title="DRY: Apaga temporalmente Pan, Reverb y EQ sin tocar volúmenes para comparar">DRY</button>
-        <span class="pill-sep"></span>
-        <button id="btn-save-mix" class="btn-ghost" title="Guardar Snapshot del Mix (.json)">💾 Guardar</button>
-        <button id="btn-load-mix" class="btn-ghost" title="Cargar Snapshot del Mix (.json)">📂 Cargar</button>
-        <input id="file-load-mix" type="file" accept=".json" class="hidden" />
       </div>
 
-      <!-- ZONA 2C: Configuración y Vista -->
-      <div class="toolbar-pill" aria-label="Opciones y Vista">
-        <button id="btn-settings" class="btn-ghost" title="Opciones, Skins y Guía">⚙ Opciones</button>
+      <!-- ZONA 2C: Atajos rápidos y Vista -->
+      <div class="toolbar-pill" aria-label="Atajos y Vista">
+        <div class="top-dropdown" id="shortcuts-dropdown">
+          <button id="btn-shortcuts-quick" class="btn-toggle" title="Ver atajos rápidos de teclado y mouse">? Atajos</button>
+          <div id="shortcuts-popover" class="top-popover top-popover-right shortcuts-popover hidden">
+            <div class="dock-popover-title">Atajos rápidos (Mouse &amp; Teclado)</div>
+            <div class="shortcuts-mini-grid">
+              <span><code>Space</code> Play / Pause</span>
+              <span><code>E</code> Mix 3D / EQ</span>
+              <span><code>Drag</code> Pan (X) + Z</span>
+              <span><code>Shift+Drag</code> Altura Y</span>
+              <span><code>Rueda</code> Z/Rev (sel.) o Zoom</span>
+              <span><code>Doble clic</code> Focus + Solo</span>
+              <span><code>Clic der.</code> Menú esfera / Salir</span>
+              <span><code>M</code> / <code>S</code> Mute / Solo</span>
+              <span><code>U</code> Quitar Solos</span>
+              <span><code>F</code> Panel lateral</span>
+              <span><code>Ctrl+Z/Y</code> Deshacer/Rehacer</span>
+              <span><code>Ctrl+F</code> Buscar pista</span>
+            </div>
+            <div class="dock-popover-sep"></div>
+            <button id="btn-shortcuts-more" class="mini-btn" style="width:100%">Ver guía completa en Opciones →</button>
+          </div>
+        </div>
         <button id="btn-toggle-sidebar" class="btn-icon" title="Ocultar/Mostrar panel lateral (Tecla F)">◧</button>
         <button id="btn-fullscreen" class="btn-icon" title="Pantalla completa real">⛶</button>
       </div>
@@ -133,8 +211,7 @@
     <div id="eq-banner" class="eq-banner hidden"></div>
     <div id="drag-tooltip" class="drag-tooltip hidden"></div>
 
-
-    <!-- ZONA 3 (Dock Inferior Central): Controles exclusivos del Render 3D -->
+    <!-- ZONA 3 (Dock Inferior Central): Controles exclusivos del Stage 3D & DRY -->
     <div class="render-dock" aria-label="Controles del Render 3D">
       <div class="segmented" id="view-mode-switch" title="Alternar entre Mix 3D y EQ Window (Tecla E)">
         <button data-view="mix" class="active">Mix 3D</button>
@@ -148,7 +225,7 @@
         <button data-cam="top">Arriba</button>
       </div>
       <span class="pill-sep"></span>
-     <button id="btn-zmode" class="btn-ghost">Eje Z: Volumen</button>
+      <button id="btn-zmode" class="btn-ghost">Eje Z: Volumen</button>
       <span class="help-icon" data-help="Volumen (Gibson): Z controla Volumen y rueda controla Reverb. True Depth: Z refleja Volumen + Reverb/DRR juntos (y aire High-Shelf). Reverb: Z controla Send A y rueda controla Volumen.">?</span>
       <span class="pill-sep"></span>
 
@@ -182,14 +259,18 @@
             <input type="checkbox" data-layer-setting="showDropLines" checked />
             <span>Líneas y aros guía</span>
           </label>
+          <div class="dock-popover-sep"></div>
+          <label class="layer-toggle-item" title="Congela el tamaño y pulso animado de los meters en tiempo real para posicionar esferas sin que se muevan">
+            <input type="checkbox" id="chk-flash-freeze" />
+            <span>❄ Congelar pulso meters</span>
+          </label>
         </div>
       </div>
 
       <button id="btn-auto-size" class="btn-toggle active" title="Auto-Size: Escala esferas según Crest Factor (densidad real) y cortes <300Hz">Auto-Size</button>
-      <button id="btn-flash-freeze" class="btn-toggle" title="FLASH: Congela el pulso/Crest de los meters para posicionar cómodo">⚡ Flash</button>
+      <span class="pill-sep"></span>
+      <button id="btn-dry-bypass" class="btn-toggle" title="DRY: Apaga temporalmente Pan, Reverb y EQ sin tocar volúmenes para comparar">DRY</button>
     </div>
-
-
   </div>
 
   <!-- Handle redimensionable de la Sidebar -->
@@ -198,37 +279,35 @@
   <!-- Sidebar Derecha (Solo controles de Mezcla) -->
   
   <aside id="sidebar">
-    <!-- Grupos -->
-    <div class="panel-section collapsible-section" data-section="groups" id="section-groups">
-      <div class="panel-title clickable-title">
-        <span><span class="sec-arrow">▼</span> Grupos &amp; Conjunto</span>
+    <!-- Bloque 1: Grupos -->
+    <div class="panel-section collapsible-section sidebar-block" data-section="groups" data-block="groups" id="section-groups">
+      <div class="panel-title clickable-title" draggable="true">
+        <span><span class="block-drag-grip" title="Arrastrá para mover este bloque arriba o abajo">⋮⋮</span><span class="sec-arrow">▼</span> Grupos &amp; Conjunto</span>
         <div class="title-right" onclick="event.stopPropagation()">
-          <button id="btn-new-vgroup" class="mini-btn" title="Crear grupo virtual para mover pistas juntas">+ Grupo</button>
+          <button id="btn-new-vgroup" class="mini-btn" title="Crear grupo virtual en el front (sin alterar Ableton)">+ Grupo</button>
           <button id="btn-clear-sel" class="mini-btn" disabled>Limpiar</button>
         </div>
       </div>
       <div class="section-body">
         <div id="groups-bar"></div>
         <label class="group-toggle-label">
-          <input id="chk-show-buses" type="checkbox" checked />
+          <input id="chk-show-buses" type="checkbox" />
           Mostrar Buses de Ableton como esferas
           <span class="help-icon" data-help="En Ableton, un Grupo (Ctrl+G) también es un canal Bus con su propio fader. Destildá esto para ocultar las esferas de los Buses y ver solo las pistas individuales.">?</span>
         </label>
       </div>
     </div>
 
-    <!-- Inspector -->
-    <div class="panel-section collapsible-section" data-section="inspector" id="inspector">
-      <div class="panel-title clickable-title">
-        <span><span class="sec-arrow">▼</span> <span id="insp-name">Seleccioná una esfera</span></span>
+    <!-- Bloque 2: Inspector -->
+    <div class="panel-section collapsible-section sidebar-block" data-section="inspector" data-block="inspector" id="inspector">
+      <div class="panel-title clickable-title" draggable="true">
+        <span><span class="block-drag-grip" title="Arrastrá para mover este bloque arriba o abajo">⋮⋮</span><span class="sec-arrow">▼</span> <span id="insp-name">Seleccioná una esfera</span></span>
         <span id="insp-role-badge" class="pill-info"></span>
       </div>
 
       <div class="section-body">
         <!-- 1 pista -->
         <div id="inspector-single">
-          <!-- Selector de Color sincronizado con Ableton -->
-
           <div class="two-col-sliders">
             <div class="slider-group">
               <div class="slider-label"><span>Paneo (X)</span><span id="val-pan">C</span></div>
@@ -267,14 +346,10 @@
           <div class="row" style="margin-top:6px;">
             <button id="btn-toggle-shape" class="mini-btn" disabled>Forma: Esfera</button>
             <span class="help-icon" data-help="Esfera = sonido mono puntual. Elipsoide = sonido estéreo ancho o con Fattening (<30ms, Visual 29).">?</span>
-            <button id="btn-toggle-lock" class="mini-btn" disabled>🔓 Libre</button>
-            <span class="help-icon" data-help="Bloquear impide mover la esfera por error en el 3D y protege la pista al aplicar Presets.">?</span>
-          </div>
-          <div class="row" style="margin-top:6px;">
             <button id="btn-quick-eq" class="mini-btn primary-soft" disabled>⚡ Quick EQ Gibson</button>
             <span class="help-icon" data-help="Aplica al EQ Eight de Ableton la curva base recomendada por David Gibson (Chart 5/6) para el rol de esta pista. Compatible con Ctrl+Z.">?</span>
-            <button id="btn-open-eq-win" class="mini-btn" disabled>🎛️ EQ Window</button>
           </div>
+          <div id="quick-eq-feedback" class="quick-eq-feedback hidden"></div>
           <div id="eq-tip-box" class="eq-tip hidden"></div>
         </div>
 
@@ -307,14 +382,18 @@
       </div>
     </div>
 
-    <!-- Lista de pistas -->
-    <div class="panel-section" style="padding:7px 12px 5px; border-bottom:none;">
-      <div class="panel-title" style="margin-bottom:0;">
-        <span>Pistas &amp; Roles <span class="help-icon" data-help="Doble clic en el nombre para renombrar en Ableton. Arrastrá cualquier pista sobre un Grupo Virtual para agruparla. 👁 oculta del 3D, 🔒 bloquea contra misclicks.">?</span></span>
-        <span id="track-count">0</span>
+    <!-- Bloque 3: Lista de pistas -->
+    <div class="sidebar-block sidebar-tracks-block" data-block="tracks" id="section-tracks">
+      <div class="panel-section" style="padding:7px 12px 5px; border-bottom:none;">
+        <div class="panel-title block-drag-title" draggable="true" style="margin-bottom:0;">
+          <span><span class="block-drag-grip" title="Arrastrá para mover este bloque arriba o abajo">⋮⋮</span> Pistas &amp; Roles <span class="help-icon" data-help="Doble clic en el nombre para renombrar en Ableton. Arrastrá cualquier pista sobre un Grupo Virtual para agruparla en el front sin moverla de su Bus real. 👁 oculta del 3D, 🔒 bloquea contra misclicks.">?</span></span>
+          <span class="title-right" onclick="event.stopPropagation()">
+            <span id="track-count">0</span>
+          </span>
+        </div>
       </div>
+      <div id="track-list"></div>
     </div>
-    <div id="track-list"></div>
   </aside>
 
   <!-- Ventana Flotante Independiente: PRESETS -->
@@ -341,47 +420,66 @@
   </div>
 
   <!-- Ventana Flotante: ESPACIO & LUFS -->
+  <!-- Ventana Flotante: ESPACIO & LUFS -->
   <div id="psycho-window" class="floating-window win-psycho hidden">
     <div class="floating-header" id="psycho-drag-handle">
       <span>📊 Espacio &amp; LUFS</span>
       <div class="title-right">
         <span id="badge-density-zone" class="pill-info zone-sparse">Sparse</span>
-        <span class="help-icon" data-help="Calcula el volumen real ocupado en la caja 3D (esferas + elipsoides + cubos de reverb) según tu objetivo de LUFS, mide el Master Short-Term (3s) y detecta colisiones de enmascaramiento (Solar Eclipse, Visual 23).">?</span>
+        <span class="help-icon" data-help="Sección 1: Ocupación del espacio 3D y estimación Short-Term LUFS desde el vúmetro Master de Live (sin PCM). Sección 2: Asistente de colisiones con acciones explícitas (EQ, Pan, Duck) e ignorar pares intencionales.">?</span>
         <button id="btn-close-psycho" class="mini-btn">✕</button>
       </div>
     </div>
-    <div class="floating-body">
-      <div class="psycho-top-row">
-        <select id="sel-lufs-target" title="Objetivo de sonoridad y densidad de mezcla"></select>
-        <div class="master-lufs-box">
-          <span id="val-master-lufs">-- LUFS</span>
-          <span id="badge-clip" class="clip-badge hidden">CLIP</span>
+    <div class="floating-body psycho-body">
+      <!-- SECCIÓN 1: MÉTRICAS DE MASTER Y ESPACIO 3D -->
+      <div class="psycho-section">
+        <div class="psycho-top-row">
+          <select id="sel-lufs-target" title="Objetivo de sonoridad y densidad de mezcla"></select>
+          <div class="master-lufs-box">
+            <span id="val-master-lufs">-- LUFS</span>
+            <span id="badge-clip" class="clip-badge hidden">CLIP</span>
+          </div>
+        </div>
+        <div class="psycho-env-note">Medición estimada por envolvente Live (análisis PCM en futuro VST3)</div>
+
+        <div class="space-meter-wrap">
+          <div class="slider-label space-metrics-row">
+            <span>Ocupación 3D: <b id="val-space-pct">0%</b></span>
+            <span>Graves (&lt;250Hz): <b id="val-lowend-pct">0%</b></span>
+          </div>
+          <div class="space-bar"><div id="bar-space-fill" class="space-bar-fill zone-sparse"></div></div>
+          <div id="spectral-balance-row" class="spectral-balance-row"></div>
         </div>
       </div>
 
-      <div class="space-meter-wrap">
-        <div class="slider-label space-metrics-row">
-          <span>Caja: <b id="val-space-pct">0%</b></span>
-          <span>Low (&lt;250Hz): <b id="val-lowend-pct">0%</b></span>
+      <!-- SECCIÓN 2: ASISTENTE DE COLISIONES -->
+      <div class="psycho-section">
+        <div class="psycho-col-header">
+          <span class="psycho-col-title">Asistente de Enmascaramiento</span>
+          <div class="psycho-col-tools">
+            <button type="button" id="btn-restore-ignored-cols" class="mini-btn hidden" title="Volver a mostrar colisiones ignoradas">👁 Ignorados (0)</button>
+            <button type="button" id="btn-refresh-psycho" class="mini-btn" title="Recalcular choques ahora">↻</button>
+          </div>
         </div>
-        <div class="space-bar"><div id="bar-space-fill" class="space-bar-fill zone-sparse"></div></div>
+        <div id="collision-list" class="collision-list"></div>
       </div>
-
-      <div id="collision-list" class="collision-list"></div>
     </div>
   </div>
 
-  <!-- Ventana Flotante: RETURN A REVERB -->
+  <!-- Ventana Flotante: RETURNS REVERB -->
   <div id="reverb-window" class="floating-window win-reverb hidden">
     <div class="floating-header" id="reverb-drag-handle">
-      <span>🌊 Return A · Reverb 3D</span>
+      <span>🌊 Returns · Reverb 3D</span>
       <div class="title-right">
         <span id="reverb-device-name" class="pill-info">Buscando...</span>
-        <span class="help-icon" data-help="Controla la Reverb en Return A de Ableton (o plugins compatibles por Adapter). Decay escala el tamaño del cubo 3D; Pre-Delay separa voz seca y cola (Visual 103).">?</span>
+        <span class="help-icon" data-help="Controla la Reverb en los Returns de Ableton (Ableton Reverb, Hybrid, FabFilter Pro-R / Pro-R 2, Valhalla). Decay escala el cubo 3D; Pre-Delay separa voz seca y cola (Visual 103).">?</span>
         <button id="btn-close-reverb" class="mini-btn">✕</button>
       </div>
     </div>
     <div class="floating-body">
+      <div class="row" style="margin-bottom:8px;">
+        <select id="sel-reverb-return" title="Elegir Return Track con Reverb"></select>
+      </div>
       <div class="reverb-grid">
         <div class="slider-group">
           <div class="slider-label"><span>Decay (Sala)</span><span id="val-rev-decay">--</span></div>
@@ -412,9 +510,11 @@
     </div>
     <div class="floating-body">
       <div class="row">
-        <button id="btn-add-scene" class="mini-btn primary-soft">+ Escena en compás actual</button>
-        <button id="btn-import-cues" class="mini-btn" title="Importar Locators/Cue Points desde Ableton Live">📍 Locators</button>
+        <button id="btn-add-scene" class="mini-btn primary-soft">+ Escena aquí</button>
+        <button id="btn-import-cues" class="mini-btn" title="Leer Locators desde Ableton Live">📍 Locators</button>
+        <button id="btn-scenes-sync" class="mini-btn" style="flex:0 0 auto;" title="Sync ON: sincroniza Locators bidireccionalmente con Ableton Live. Sync OFF: solo dentro del mixer.">🔗 Sync: OFF</button>
       </div>
+      <div id="scenes-mini-timeline" class="scenes-mini-timeline" title="Timeline visual de referencia · Clic para mover cabezal"></div>
       <div id="scenes-list" class="scenes-list"></div>
     </div>
   </div>
@@ -437,6 +537,7 @@
   </div>
 
   <!-- Modal de Opciones, Manual & Guía -->
+  <!-- Modal de Opciones, Manual, Guía & Acerca de -->
   <div id="settings-modal" class="modal-backdrop hidden">
     <div class="modal-card modal-settings">
       <div class="modal-header">
@@ -444,79 +545,190 @@
         <button id="btn-close-settings" class="mini-btn">✕</button>
       </div>
       <div class="modal-tabs">
-        <button class="tab-btn active" data-tab="prefs">Configuración</button>
+        <button class="tab-btn active" data-tab="prefs">Preferencias</button>
         <button class="tab-btn" data-tab="manual">Instrucciones</button>
         <button class="tab-btn" data-tab="guide">Guía del Libro (Gibson)</button>
+        <button class="tab-btn" data-tab="about">Acerca de</button>
       </div>
 
       <div id="tab-prefs" class="modal-body">
-        <div class="setting-row">
-          <div>
-            <b>Skin / Apariencia</b>
-            <p class="muted-note">Cambia la estética de la interfaz y del escenario 3D.</p>
+        <!-- CATEGORÍA 1: INTERFAZ & SKINS -->
+        <div class="pref-category">
+          <div class="pref-category-title">🎨 Interfaz &amp; Skins</div>
+
+          <div class="setting-row">
+            <div>
+              <b>Skin / Apariencia</b>
+              <p class="muted-note">Cambia la estética de la interfaz y del escenario 3D.</p>
+            </div>
+            <select id="opt-skin" title="Cambiar skin visual"></select>
           </div>
-          <select id="opt-skin" title="Cambiar skin visual"></select>
-        </div>
 
-        <div class="setting-row">
-          <div>
-            <b>Unidad de Volumen</b>
-            <p class="muted-note">Decibelios reales de Ableton (dB) o porcentaje (%).</p>
+          <div class="setting-row">
+            <div>
+              <b>Unidad de Volumen</b>
+              <p class="muted-note">Decibelios reales de Ableton (dB) o porcentaje (%).</p>
+            </div>
+            <select id="opt-vol-unit">
+              <option value="db">Decibelios (dB)</option>
+              <option value="pct">Porcentaje (%)</option>
+            </select>
           </div>
-          <select id="opt-vol-unit">
-            <option value="db">Decibelios (dB)</option>
-            <option value="pct">Porcentaje (%)</option>
-          </select>
-        </div>
 
-        <div class="setting-row">
-          <div>
-            <b>Comportamiento del Eje Z (Adelante/Atrás)</b>
-            <p class="muted-note">Gibson (p. 40/304): Z = Volumen (6 niveles). Espacial: Z = Send A.</p>
+          <div class="setting-row">
+            <div><b>Mostrar Tips de EQ de Gibson (Chart 6)</b></div>
+            <input id="opt-show-eq-tips" type="checkbox" checked />
           </div>
-          <select id="opt-z-mode">
-            <option value="gibson">Gibson (Z = Volumen, Rueda = Reverb)</option>
-            <option value="spatial">Espacial (Z = Reverb, Rueda = Volumen)</option>
-            <option value="depth">True Depth (Z = Vol + Reverb inv. + Aire EQ)</option>
-          </select>
         </div>
 
-        <div class="setting-row">
-          <div><b>Mostrar Cubos Translúcidos de Reverb (Visual 36)</b></div>
-          <input id="opt-show-reverb-cubes" type="checkbox" checked />
+        <!-- CATEGORÍA 2: ESCENARIO 3D & GRÁFICOS -->
+        <div class="pref-category">
+          <div class="pref-category-title">🧊 Escenario 3D &amp; Gráficos</div>
+
+          <div class="setting-row">
+            <div>
+              <b>Calidad gráfica 3D
+                <span class="help-icon" data-help="Rendimiento: 30 FPS, resolución 1x, esferas simples y sin sombras ni niebla. Balanceado: 60 FPS recomendado. Studio Ultra: HiDPI 2x, esferas 48×36 e iluminación de estudio.">?</span>
+              </b>
+              <p class="muted-note">Ajusta resolución, detalle de esferas, sombras, iluminación y FPS.</p>
+            </div>
+            <select id="opt-graphics-quality"></select>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <b>Comportamiento del Eje Z (Adelante/Atrás)</b>
+              <p class="muted-note">Gibson: Z = Volumen. True Depth: Vol + Reverb + Aire. Espacial: Z = Send A.</p>
+            </div>
+            <select id="opt-z-mode">
+              <option value="gibson">Gibson (Z = Volumen, Rueda = Reverb)</option>
+              <option value="depth">True Depth (Z = Vol + Reverb inv. + Aire EQ)</option>
+              <option value="spatial">Espacial (Z = Reverb, Rueda = Volumen)</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div><b>Cubos Translúcidos de Reverb (Visual 36)</b></div>
+            <input id="opt-show-reverb-cubes" type="checkbox" checked />
+          </div>
+
+          <div class="setting-row">
+            <div><b>6 Niveles de Volumen en el Piso (Visual 132)</b></div>
+            <input id="opt-show-vol-levels" type="checkbox" checked />
+          </div>
+
+          <div class="setting-row">
+            <div><b>6 Bandas de Frecuencia atrás (Chart 3)</b></div>
+            <input id="opt-show-freq-bands" type="checkbox" checked />
+          </div>
+
+          <div class="setting-row">
+            <div><b>Sombras en el Piso</b></div>
+            <input id="opt-show-floor-shadows" type="checkbox" checked />
+          </div>
+
+          <div class="setting-row">
+            <div><b>Líneas y Aros Guía en el Piso</b></div>
+            <input id="opt-show-drop-lines" type="checkbox" checked />
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <b>Iconos de instrumentos en 3D</b>
+              <p class="muted-note">Muestra el icono vectorial SVG del rol sobre la cara frontal de cada esfera.</p>
+            </div>
+            <input id="opt-show-track-icons" type="checkbox" checked />
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <b>Nombres de pista en 3D</b>
+              <p class="muted-note">Podés combinar solo iconos, solo nombres o vista limpia.</p>
+            </div>
+            <input id="opt-show-track-names" type="checkbox" checked />
+          </div>
+
+          <div class="setting-row">
+            <div><b>Tamaño automático por Frecuencia (Mudd City · p. 49)</b></div>
+            <input id="opt-freq-sizing" type="checkbox" checked />
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <b>Auto-Size dinámico (Crest + HPF EQ)</b>
+              <p class="muted-note">Ajusta el radio según densidad dinámica y cortes &lt;300 Hz.</p>
+            </div>
+            <input id="opt-auto-size" type="checkbox" checked />
+          </div>
         </div>
 
-        <div class="setting-row">
-          <div><b>Mostrar 6 Niveles de Volumen en el Piso (Visual 132)</b></div>
-          <input id="opt-show-vol-levels" type="checkbox" checked />
+        <!-- CATEGORÍA 3: DETECCIÓN, PISTAS & MEZCLA -->
+        <div class="pref-category">
+          <div class="pref-category-title">🎚 Pistas &amp; Detección</div>
+
+          <div class="setting-row">
+            <div>
+              <b>Ocultar pistas vacías automáticamente</b>
+              <p class="muted-note">Oculta del 3D y de la lista las pistas sin clips activos, sin monitoreo In ni señal (ej. MIDI o Audio vacíos).</p>
+            </div>
+            <input id="opt-hide-empty-tracks" type="checkbox" checked />
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <b>Ocultar pistas sin audio durante Play</b>
+              <p class="muted-note">Desvanece en 3D las pistas que están en silencio mientras reproducís (vuelven al pausar o entrar señal).</p>
+            </div>
+            <input id="opt-auto-fade-silent" type="checkbox" />
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <b>Presets: conservar volumen promedio actual</b>
+              <p class="muted-note">Aplica el balance relativo del preset sin resetear el nivel general de tu mezcla.</p>
+            </div>
+            <input id="opt-preset-relative-vol" type="checkbox" />
+          </div>
         </div>
 
-        <div class="setting-row">
-          <div><b>Mostrar 6 Bandas de Frecuencia atrás (Chart 3)</b></div>
-          <input id="opt-show-freq-bands" type="checkbox" checked />
+        <!-- CATEGORÍA 4: COLORES POR INSTRUMENTO -->
+        <div class="pref-category">
+          <div class="pref-category-title">🌈 Colores por Instrumento (Templates)</div>
+          <div id="opt-color-template-row" class="setting-row" style="flex-direction:column; align-items:stretch; gap:8px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <div>
+                <b>Template de color</b>
+                <div id="opt-color-tpl-desc" class="muted-note" style="margin:2px 0 0;"></div>
+              </div>
+              <select id="opt-color-template"></select>
+            </div>
+            <div id="opt-color-roles-grid" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(122px,1fr)); gap:4px;"></div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <button type="button" id="btn-apply-color-template" class="mini-btn">Aplicar colores a la sesión</button>
+              <button type="button" id="btn-reset-custom-colors" class="mini-btn hidden">Restablecer mis colores</button>
+              <span id="opt-color-status" class="muted-note" style="margin:0;"></span>
+            </div>
+          </div>
         </div>
 
-        <div class="setting-row">
-          <div><b>Mostrar Sombras en el Piso</b></div>
-          <input id="opt-show-floor-shadows" type="checkbox" checked />
-        </div>
-
-        <div class="setting-row">
-          <div><b>Mostrar Líneas y Aros Guía en el Piso</b></div>
-          <input id="opt-show-drop-lines" type="checkbox" checked />
-        </div>
-
-        <div class="setting-row">
-          <div><b>Mostrar Tips de EQ de Gibson (Chart 6)</b></div>
-          <input id="opt-show-eq-tips" type="checkbox" checked />
-        </div>
-
-        <div class="setting-row">
-          <div><b>Tamaño automático por Frecuencia (Mudd City · p. 49)</b></div>
-          <input id="opt-freq-sizing" type="checkbox" checked />
+        <!-- CATEGORÍA 5: PERFILES DE SESIÓN -->
+        <div class="pref-category">
+          <div class="pref-category-title">💾 Perfiles Autoguardados por Proyecto</div>
+          <div id="opt-session-autosave-row" class="setting-row" style="flex-direction:column; align-items:stretch; gap:8px;">
+            <div>
+              <div class="muted-note" style="margin:0;">
+                Guarda tus roles 3D, alturas Y, grupos virtuales, bancos A–D y escenas por cada proyecto y los restaura al volver a abrirlo.
+              </div>
+              <div id="opt-session-status" class="muted-note" style="margin:4px 0 0;"></div>
+            </div>
+            <div id="opt-sessions-list" style="display:flex; flex-direction:column; gap:4px; max-height:150px; overflow-y:auto;"></div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" id="btn-clear-current-session" class="mini-btn">Limpiar perfil actual</button>
+              <button type="button" id="btn-clear-all-sessions" class="mini-btn">Borrar todos</button>
+            </div>
+          </div>
         </div>
       </div>
-
 
       <!-- Pestaña Instrucciones y Atajos -->
       <div id="tab-manual" class="modal-body hidden">
@@ -531,20 +743,16 @@
           />
           <svg viewBox="0 0 560 225" class="manual-axes-svg" role="img" aria-label="Diagrama de ejes X, Y y Z">
             <rect width="560" height="225" rx="8" fill="#0b1120"/>
-            <!-- Caja 3D -->
             <polygon points="105,34 335,34 375,186 65,186" fill="rgba(59,130,246,0.06)" stroke="rgba(148,163,184,0.38)" stroke-width="1.2"/>
             <rect x="105" y="34" width="230" height="106" fill="rgba(15,23,42,0.55)" stroke="rgba(148,163,184,0.42)" stroke-width="1.2"/>
             <line x1="105" y1="140" x2="65" y2="186" stroke="rgba(148,163,184,0.4)" stroke-width="1.2"/>
             <line x1="335" y1="140" x2="375" y2="186" stroke="rgba(148,163,184,0.4)" stroke-width="1.2"/>
 
-            <!-- Flechas de Ejes -->
-            <!-- Eje X -->
             <line x1="76" y1="202" x2="364" y2="202" stroke="#38bdf8" stroke-width="2"/>
             <polygon points="72,202 80,198 80,206" fill="#38bdf8"/>
             <polygon points="368,202 360,198 360,206" fill="#38bdf8"/>
             <text x="220" y="217" fill="#7dd3fc" font-size="10.5" font-weight="700" text-anchor="middle" font-family="sans-serif">EJE X · Paneo (L ↔ R)</text>
 
-            <!-- Eje Y -->
             <line x1="48" y1="176" x2="48" y2="38" stroke="#a855f7" stroke-width="2"/>
             <polygon points="48,32 44,41 52,41" fill="#a855f7"/>
             <polygon points="48,182 44,173 52,173" fill="#a855f7"/>
@@ -553,13 +761,11 @@
             <text x="28" y="124" fill="#94a3b8" font-size="8" text-anchor="middle" font-family="sans-serif">Tilt EQ</text>
             <text x="28" y="179" fill="#d8b4fe" font-size="9" font-weight="700" text-anchor="middle" font-family="sans-serif">20 Hz</text>
 
-            <!-- Eje Z -->
             <line x1="342" y1="142" x2="379" y2="184" stroke="#22c55e" stroke-width="2"/>
             <polygon points="382,188 373,184 379,178" fill="#22c55e"/>
             <text x="358" y="136" fill="#86efac" font-size="9" font-weight="700" font-family="sans-serif">LVL 6 (Fondo)</text>
             <text x="382" y="196" fill="#86efac" font-size="9" font-weight="700" font-family="sans-serif">LVL 1 (Frente)</text>
 
-            <!-- Elementos internos -->
             <rect x="172" y="54" width="96" height="58" rx="3" fill="rgba(168,85,247,0.14)" stroke="#c084fc" stroke-dasharray="3 2"/>
             <circle cx="220" cy="134" r="24" fill="#22c55e" opacity="0.72"/>
             <circle cx="220" cy="96" r="18" fill="#ec4899" opacity="0.92"/>
@@ -567,7 +773,6 @@
             <ellipse cx="294" cy="98" rx="28" ry="9" fill="#3b82f6" opacity="0.82"/>
             <circle cx="136" cy="54" r="7" fill="#eab308"/>
 
-            <!-- Leyenda derecha -->
             <g font-family="sans-serif" font-size="10">
               <circle cx="418" cy="48" r="7" fill="#ec4899"/>
               <text x="432" y="52" fill="#e2e8f0" font-weight="600">Esfera: mono puntual</text>
@@ -597,23 +802,23 @@
             <span class="manual-num">02</span>
             <div>
               <b>Posición 3D (X, Y, Z)</b>
-              <p><b>Arrastrar esfera:</b> Pan (X) + Volumen / True Depth / Reverb (Z). <b>Rueda:</b> Send A (o Vol). <b>Shift + Arrastrar:</b> Eje Y (Tilt EQ real si la pista tiene EQ Eight).</p>
+              <p><b>Arrastrar esfera:</b> Pan (X) + Volumen / True Depth / Reverb (Z). <b>Rueda:</b> Send A (o Vol) si la esfera está seleccionada. <b>Shift + Arrastrar:</b> Eje Y (Tilt EQ).</p>
             </div>
           </div>
 
           <div class="manual-card">
             <span class="manual-num">03</span>
             <div>
-              <b>Capas Visuales (Dock Inferior)</b>
-              <p>En <b>👁 Capas</b> podés prender o apagar Cubos Reverb, Niveles Piso, Bandas Freq, Choques, Sombras en el piso y Líneas/Aros guía.</p>
+              <b>Capas Visuales y Freeze</b>
+              <p>En <b>👁 Capas</b> podés prender o apagar Cubos Reverb, Niveles Piso, Bandas Freq, Choques, Sombras, Aros guía y congelar el pulso de los meters (❄).</p>
             </div>
           </div>
 
-         <div class="manual-card">
+          <div class="manual-card">
             <span class="manual-num">04</span>
             <div>
               <b>Ventanas y Sidebar</b>
-              <p>Desde <b>🪟 Ventanas</b> abrís o cerrás Espacio &amp; LUFS, Return A Reverb, Escenas/Timeline, Presets, Grupos e Inspector. <b>Clic</b> en el punto de color de una pista cambia su color en Ableton + 3D.</p>
+              <p>Desde <b>Ventanas ▾</b> abrís o cerrás Espacio &amp; LUFS, Reverb, Escenas/Timeline, Presets, Grupos e Inspector. <b>Clic</b> en el color cambia en Ableton + 3D.</p>
             </div>
           </div>
 
@@ -621,7 +826,7 @@
             <span class="manual-num">05</span>
             <div>
               <b>Bancos A–D, DRY y Snapshots</b>
-              <p>Guardá y compará hasta 4 mezclas (Shift+Clic o Clic Der sobreescribe). <b>DRY</b> apaga temporalmente Pan, Reverb y EQ para comparar. Exportá o cargá en <code>.json</code>.</p>
+              <p>Guardá y compará hasta 4 mezclas (Shift+Clic o Clic Der sobreescribe). <b>DRY</b> en el Dock inferior apaga Pan, Reverb y EQ temporalmente. Exportá en <code>.json</code>.</p>
             </div>
           </div>
 
@@ -629,7 +834,7 @@
             <span class="manual-num">06</span>
             <div>
               <b>EQ Window, Quick EQ y Carve</b>
-              <p>En <b>EQ Window</b> editás las 7 franjas de Gibson sobre EQ Eight (X: Cut/Boost, Shift+Drag: Hz, Rueda: Q, Clic Der: On/Off). En LUFS podés resolver choques con <b>✂ Priorizar</b>.</p>
+              <p>En <b>EQ Window</b> editás las 7 franjas de Gibson sobre EQ Eight (X: Cut/Boost, Shift+Drag: Hz, Rueda: Q, Clic Der: On/Off). En LUFS resolvés choques con <b>✂ Priorizar</b>.</p>
             </div>
           </div>
         </div>
@@ -652,11 +857,12 @@
             <span><code>S</code> / <code>Alt+Clic</code> Solo</span>
             <span><code>U</code> Quitar todos los Solos</span>
             <span><code>Esc</code> Cerrar menú / Limpiar selección</span>
-           <span><code>Doble clic</code> Renombrar pista</span>
+            <span><code>Doble clic</code> Focus + Solo (3D) / Renombrar (Lista)</span>
           </div>
         </div>
       </div>
 
+      <!-- Pestaña Guía del Libro -->
       <div id="tab-guide" class="modal-body hidden">
         <div class="book-quote">
           <h4>Los 3 Ejes de Imaging (Cap. 2, Visual 8, p. 39–41)</h4>
@@ -673,6 +879,40 @@
         <div class="book-quote">
           <h4>Esferas vs Elipsoides vs Cubos (Visuals 29 &amp; 36, p. 51–57)</h4>
           <p><b>Esfera:</b> mono puntual. <b>Elipsoide (Fattening &lt;30ms / Stereo):</b> estira el sonido entre parlantes. <b>Cubo translúcido (Reverb):</b> llena el espacio de la habitación.</p>
+        </div>
+      </div>
+
+      <!-- Pestaña Acerca de -->
+      <div id="tab-about" class="modal-body hidden">
+        <div class="about-hero">
+          <div class="about-title-row">
+            <h3>🦉 Owls 3D Mixer</h3>
+            <span id="about-version-pill" class="pill-info">v0.0.91</span>
+          </div>
+          <p class="muted-note" style="margin:0;">
+            Mezclador 3D en tiempo real para Ableton Live basado en el <i>Virtual Mixer Concept</i> de David Gibson (<i>The Art of Mixing</i>).
+          </p>
+        </div>
+
+        <div class="about-grid">
+          <div class="about-card">
+            <b>Motor 3D &amp; Visualización</b>
+            <p>Three.js + WebGL · Ejes espaciales X (Pan), Y (Tilt EQ) y Z (Volumen / True Depth / Reverb) con detección de colisiones psicoacústicas.</p>
+          </div>
+          <div class="about-card">
+            <b>Integración DAW</b>
+            <p>AbletonJS (Live Object Model) + Modo Demo Sandbox offline. Las mediciones actuales de LUFS/ruido son estimaciones por envolvente de <code>output_meter</code> (el análisis PCM/FFT real llegará con el puente VST3/JUCE).</p>
+          </div>
+        </div>
+
+        <div class="about-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div>
+              <b>Homenaje VHS '97 · The Art of Mixing</b>
+              <p style="margin-top:2px;">Inspirado en el video instruccional original de 1997 de David Gibson.</p>
+            </div>
+            <button type="button" id="btn-about-easter-egg" class="mini-btn primary-soft">📼 Abrir VHS '97</button>
+          </div>
         </div>
       </div>
 
@@ -693,7 +933,7 @@
 
       <div class="modal-footer">
         <span class="muted-note" style="margin:0;">Owls 3D Mixer · Virtual Mixer for Ableton Live</span>
-        <button id="app-version-egg" class="version-egg-btn" title="Versión actual">v0.0.9</button>
+        <button id="app-version-egg" class="version-egg-btn" title="Versión actual">v0.0.91</button>
       </div>
     </div>
   </div>

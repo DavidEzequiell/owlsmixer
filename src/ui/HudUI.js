@@ -1,9 +1,31 @@
 import { store } from "../store.js";
 import { abletonService } from "../services/abletonService.js";
 
+function dbToMeterPct(db) {
+  if (!Number.isFinite(db) || db <= -54) return 0;
+  return Math.max(0, Math.min(100, ((db + 54) / 54) * 100));
+}
+
+function rawToMeterPct(raw) {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0.001) return 0;
+  return Math.max(0, Math.min(100, raw * 100));
+}
+
 export class HudUI {
-  constructor({ windowManager, onRescan, onUndo, onRedo, onCamera, onOpenSettings, onTogglePresets, onImportMix }) {
+  constructor({
+    windowManager,
+    onRescan,
+    onUndo,
+    onRedo,
+    onCamera,
+    onOpenSettings,
+    onOpenStartScreen,
+    onTogglePresets,
+    onImportMix,
+  }) {
     this.windowManager = windowManager;
+    this.onOpenSettings = onOpenSettings;
+    this.onOpenStartScreen = onOpenStartScreen;
 
     this.statusDot = document.getElementById("status-dot");
     this.statusText = document.getElementById("status-text");
@@ -14,7 +36,23 @@ export class HudUI {
     this.btnPresets = document.getElementById("btn-open-presets");
     this.btnZMode = document.getElementById("btn-zmode");
 
-    // Menú desplegable de Ventanas en la barra superior
+    // Menú Archivo
+    this.fileDropdown = document.getElementById("file-dropdown");
+    this.btnFileMenu = document.getElementById("btn-file-menu");
+    this.filePopover = document.getElementById("file-popover");
+    this.recentProfilesList = document.getElementById("recent-profiles-list");
+    this.btnMenuRescan = document.getElementById("btn-menu-rescan");
+    this.btnMenuStartscreen = document.getElementById("btn-menu-startscreen");
+
+    // Menú Edición
+    this.editDropdown = document.getElementById("edit-dropdown");
+    this.btnEditMenu = document.getElementById("btn-edit-menu");
+    this.editPopover = document.getElementById("edit-popover");
+    this.btnMenuUndo = document.getElementById("btn-menu-undo");
+    this.btnMenuRedo = document.getElementById("btn-menu-redo");
+    this.btnMenuDeselect = document.getElementById("btn-menu-deselect");
+
+    // Menú Ventanas
     this.windowsDropdown = document.getElementById("windows-dropdown");
     this.btnWindowsMenu = document.getElementById("btn-windows-menu");
     this.windowsPopover = document.getElementById("windows-popover");
@@ -22,10 +60,33 @@ export class HudUI {
     this.panelToggleInputs = document.querySelectorAll("#windows-popover input[data-panel-toggle]");
     this.btnResetWindows = document.getElementById("btn-reset-windows");
 
-    // Menú desplegable de Capas en el Dock
+    // Menú Ayuda
+    this.helpDropdown = document.getElementById("help-dropdown");
+    this.btnHelpMenu = document.getElementById("btn-help-menu");
+    this.helpPopover = document.getElementById("help-popover");
+    this.btnHelpShortcuts = document.getElementById("btn-help-shortcuts");
+    this.btnHelpManual = document.getElementById("btn-help-manual");
+    this.btnHelpGuide = document.getElementById("btn-help-guide");
+    this.btnHelpAbout = document.getElementById("btn-help-about");
+
+    // Atajos rápidos
+    this.shortcutsDropdown = document.getElementById("shortcuts-dropdown");
+    this.btnShortcutsQuick = document.getElementById("btn-shortcuts-quick");
+    this.shortcutsPopover = document.getElementById("shortcuts-popover");
+    this.btnShortcutsMore = document.getElementById("btn-shortcuts-more");
+
+    // Master Meter L/R
+    this.btnMasterMeter = document.getElementById("btn-master-meter");
+    this.hudMeterL = document.getElementById("hud-meter-l");
+    this.hudMeterR = document.getElementById("hud-meter-r");
+    this.hudMasterDb = document.getElementById("hud-master-db");
+    this.hudMasterClip = document.getElementById("hud-master-clip");
+
+    // Menú Capas + Freeze
     this.layersDropdown = document.getElementById("layers-dropdown");
     this.btnLayersMenu = document.getElementById("btn-layers-menu");
     this.layersPopover = document.getElementById("layers-popover");
+    this.chkFlashFreeze = document.getElementById("chk-flash-freeze");
     this._ensureExtraLayerControls();
     this.layerInputs = document.querySelectorAll("#layers-popover input[data-layer-setting]");
 
@@ -44,30 +105,62 @@ export class HudUI {
     });
 
     this.btnAutoSize = document.getElementById("btn-auto-size");
-    this.btnFlashFreeze = document.getElementById("btn-flash-freeze");
-
     this.btnAutoSize.addEventListener("click", () => {
       this.btnAutoSize.blur();
       store.updateSettings({ autoSize: !store.settings.autoSize });
     });
-    this.btnFlashFreeze.addEventListener("click", () => {
-      this.btnFlashFreeze.blur();
+
+    this.chkFlashFreeze?.addEventListener("change", () => {
       store.toggleFlashFreeze();
     });
 
-    // Wiring del popover 🪟 Ventanas ▾
-    this.btnWindowsMenu.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.btnWindowsMenu.blur();
-      const willOpen = this.windowsPopover.classList.contains("hidden");
+    // Helper para toggles de menús superiores
+    const bindDropdown = (btn, popover, onBeforeOpen = null) => {
+      btn?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        btn.blur();
+        const willOpen = popover?.classList.contains("hidden");
+        this.closePopovers();
+        if (willOpen && popover) {
+          onBeforeOpen?.();
+          popover.classList.remove("hidden");
+          btn.classList.add("active");
+        }
+      });
+    };
+
+    bindDropdown(this.btnFileMenu, this.filePopover, () => this.syncRecentProfilesUI());
+    bindDropdown(this.btnEditMenu, this.editPopover, () => this.syncHistoryUI());
+    bindDropdown(this.btnWindowsMenu, this.windowsPopover, () => this.syncWindowsMenuUI());
+    bindDropdown(this.btnHelpMenu, this.helpPopover);
+    bindDropdown(this.btnShortcutsQuick, this.shortcutsPopover);
+    bindDropdown(this.btnLayersMenu, this.layersPopover);
+
+    // Acciones Archivo
+    this.btnMenuRescan?.addEventListener("click", () => {
       this.closePopovers();
-      if (willOpen) {
-        this.syncWindowsMenuUI();
-        this.windowsPopover.classList.remove("hidden");
-        this.btnWindowsMenu.classList.add("active");
-      }
+      onRescan();
+    });
+    this.btnMenuStartscreen?.addEventListener("click", () => {
+      this.closePopovers();
+      this.onOpenStartScreen?.();
     });
 
+    // Acciones Edición
+    this.btnMenuUndo?.addEventListener("click", () => {
+      this.closePopovers();
+      onUndo();
+    });
+    this.btnMenuRedo?.addEventListener("click", () => {
+      this.closePopovers();
+      onRedo();
+    });
+    this.btnMenuDeselect?.addEventListener("click", () => {
+      this.closePopovers();
+      store.setSelection([]);
+    });
+
+    // Acciones Ventanas
     this.winToggleInputs.forEach((inp) => {
       inp.addEventListener("change", () => {
         this.windowManager?.setWindowOpen(inp.dataset.winToggle, inp.checked);
@@ -85,18 +178,46 @@ export class HudUI {
       this.windowManager?.resetPositions();
     });
 
-    // Wiring del popover 👁 Capas ▾
-    this.btnLayersMenu.addEventListener("click", (e) => {
+    // Acciones Ayuda & Atajos
+    this.btnHelpShortcuts?.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.btnLayersMenu.blur();
-      const willOpen = this.layersPopover.classList.contains("hidden");
       this.closePopovers();
-      if (willOpen) {
-        this.layersPopover.classList.remove("hidden");
-        this.btnLayersMenu.classList.add("active");
+      this.shortcutsPopover?.classList.remove("hidden");
+      this.btnShortcutsQuick?.classList.add("active");
+    });
+    this.btnHelpManual?.addEventListener("click", () => {
+      this.closePopovers();
+      this.onOpenSettings?.("manual");
+    });
+    this.btnHelpGuide?.addEventListener("click", () => {
+      this.closePopovers();
+      this.onOpenSettings?.("guide");
+    });
+    this.btnHelpAbout?.addEventListener("click", () => {
+      this.closePopovers();
+      this.onOpenSettings?.("about");
+    });
+    this.btnShortcutsMore?.addEventListener("click", () => {
+      this.closePopovers();
+      this.onOpenSettings?.("manual");
+    });
+
+    // Master Meter -> abrir Espacio & LUFS
+    const openPsychoFromMeter = () => {
+      if (!this.windowManager) return;
+      const isOpen = this.windowManager.isWindowOpen("psycho");
+      this.windowManager.setWindowOpen("psycho", !isOpen);
+      this.syncWindowsMenuUI();
+    };
+    this.btnMasterMeter?.addEventListener("click", openPsychoFromMeter);
+    this.btnMasterMeter?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openPsychoFromMeter();
       }
     });
 
+    // Capas 3D
     this.layerInputs.forEach((inp) => {
       inp.addEventListener("change", () => {
         const key = inp.dataset.layerSetting;
@@ -105,7 +226,7 @@ export class HudUI {
     });
 
     document.addEventListener("pointerdown", (e) => {
-      if (!this.layersDropdown?.contains(e.target) && !this.windowsDropdown?.contains(e.target)) {
+      if (!e.target.closest?.(".top-dropdown, .dock-dropdown")) {
         this.closePopovers();
       }
     });
@@ -172,6 +293,7 @@ export class HudUI {
 
     this.btnSaveMix.addEventListener("click", () => {
       this.btnSaveMix.blur();
+      this.closePopovers();
       const payload = store.buildExportPayload();
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -184,6 +306,7 @@ export class HudUI {
 
     this.btnLoadMix.addEventListener("click", () => {
       this.btnLoadMix.blur();
+      this.closePopovers();
       this.fileLoadMix.value = "";
       this.fileLoadMix.click();
     });
@@ -199,8 +322,11 @@ export class HudUI {
       }
     });
 
-    this.btnSettings.addEventListener("click", () => { this.btnSettings.blur(); onOpenSettings(); });
-
+    this.btnSettings.addEventListener("click", () => {
+      this.btnSettings.blur();
+      this.closePopovers();
+      this.onOpenSettings?.("prefs");
+    });
 
     this._initBusySpinner();
     if (typeof store.on === "function") {
@@ -211,13 +337,18 @@ export class HudUI {
     this.syncHistoryUI();
     this.syncViewModeUI();
     this.syncBanksUI();
+    this.syncFlashUI();
     this.syncWindowsMenuUI();
+    this.updateMasterMeter();
   }
 
   _ensureExtraLayerControls() {
     if (!this.layersPopover) return;
-    const sampleLabel = this.layersPopover.querySelector("label");
-    const labelClass = sampleLabel?.className || "popover-check";
+    const sampleLabel = this.layersPopover.querySelector("label.layer-toggle-item");
+    const labelClass = sampleLabel?.className || "layer-toggle-item";
+    const freezeItem = this.chkFlashFreeze?.closest("label");
+    const sepBeforeFreeze = freezeItem?.previousElementSibling;
+
     const extras = [
       { key: "showTrackIcons", label: "Iconos de instrumentos" },
       { key: "showTrackNames", label: "Nombres de pista" },
@@ -233,7 +364,8 @@ export class HudUI {
       const span = document.createElement("span");
       span.textContent = item.label;
       lbl.append(inp, span);
-      this.layersPopover.appendChild(lbl);
+      if (sepBeforeFreeze) this.layersPopover.insertBefore(lbl, sepBeforeFreeze);
+      else this.layersPopover.appendChild(lbl);
     }
   }
 
@@ -288,6 +420,92 @@ export class HudUI {
     if (this.btnDryBypass) this.btnDryBypass.disabled = isBusy;
   }
 
+  syncRecentProfilesUI() {
+    if (!this.recentProfilesList) return;
+    this.recentProfilesList.innerHTML = "";
+    const sessions = store.listSavedSessions().slice(0, 5);
+    if (sessions.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "recent-profile-empty";
+      empty.textContent = "Sin perfiles guardados aún";
+      this.recentProfilesList.appendChild(empty);
+      return;
+    }
+
+    sessions.forEach((sess) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "menu-item-btn recent-profile-item";
+      btn.disabled = store.tracks.length === 0;
+      btn.title = sess.previewNames || `${sess.trackCount} pistas`;
+
+      const left = document.createElement("span");
+      left.className = "recent-profile-name";
+      left.textContent = `${sess.isCurrent ? "● " : ""}${sess.trackCount}p · ${sess.previewNames || "Sesión"}`;
+
+      const right = document.createElement("span");
+      right.className = "recent-profile-meta";
+      right.textContent = sess.isCurrent
+        ? "Actual"
+        : sess.updatedAt
+          ? new Date(sess.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          : "";
+
+      btn.append(left, right);
+      btn.addEventListener("click", () => {
+        this.closePopovers();
+        store.loadSavedSessionByKey(sess.key);
+      });
+      this.recentProfilesList.appendChild(btn);
+    });
+  }
+
+  updateMasterMeter() {
+    if (!this.hudMeterL || !this.hudMeterR || !this.hudMasterDb) return;
+    const m = store.masterStats || {};
+
+    if (!m.connected) {
+      this.hudMeterL.style.width = "0%";
+      this.hudMeterR.style.width = "0%";
+      this.hudMasterDb.textContent = "-- dB";
+      this.hudMasterClip?.classList.add("hidden");
+      return;
+    }
+
+    const fallbackPct = Number.isFinite(m.peakDb)
+      ? dbToMeterPct(m.peakDb)
+      : rawToMeterPct(m.rawMeterMax);
+
+    const pctL = typeof m.rawLeft === "number"
+      ? rawToMeterPct(m.rawLeft)
+      : Number.isFinite(m.peakDbL)
+        ? dbToMeterPct(m.peakDbL)
+        : fallbackPct;
+
+    const pctR = typeof m.rawRight === "number"
+      ? rawToMeterPct(m.rawRight)
+      : Number.isFinite(m.peakDbR)
+        ? dbToMeterPct(m.peakDbR)
+        : fallbackPct;
+
+    this.hudMeterL.style.width = `${pctL.toFixed(1)}%`;
+    this.hudMeterR.style.width = `${pctR.toFixed(1)}%`;
+
+    if (!Number.isFinite(m.peakDb) || m.peakDb <= -59) {
+      this.hudMasterDb.textContent = "-∞ dB";
+    } else {
+      this.hudMasterDb.textContent = `${m.peakDb.toFixed(1)} dB`;
+    }
+
+    this.hudMasterClip?.classList.toggle("hidden", !m.clipping);
+    if (this.btnMasterMeter) {
+      const lufsTxt = Number.isFinite(m.shortTermLufs) && m.shortTermLufs >= -55
+        ? `~${m.shortTermLufs.toFixed(1)} LUFS`
+        : "-- LUFS";
+      this.btnMasterMeter.title = `Master: ${this.hudMasterDb.textContent} (${lufsTxt}) · Clic para abrir Espacio & LUFS`;
+    }
+  }
+
   syncViewModeUI() {
     this.viewModeBtns.forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === store.viewMode);
@@ -296,6 +514,11 @@ export class HudUI {
     if (store.viewMode !== "eq") {
       this.eqBanner.classList.add("hidden");
       return;
+    }
+
+    const topEl = document.querySelector(".hud-top");
+    if (topEl) {
+      this.eqBanner.style.top = `${topEl.offsetTop + topEl.offsetHeight + 8}px`;
     }
 
     this.eqBanner.classList.remove("hidden");
@@ -323,22 +546,44 @@ export class HudUI {
   }
 
   syncHistoryUI() {
-    this.btnUndo.disabled = !store.canUndo();
-    this.btnRedo.disabled = !store.canRedo();
+    const noUndo = !store.canUndo();
+    const noRedo = !store.canRedo();
+    this.btnUndo.disabled = noUndo;
+    this.btnRedo.disabled = noRedo;
+    if (this.btnMenuUndo) this.btnMenuUndo.disabled = noUndo;
+    if (this.btnMenuRedo) this.btnMenuRedo.disabled = noRedo;
   }
 
   hasOpenPopover() {
-    return (
-      Boolean(this.layersPopover && !this.layersPopover.classList.contains("hidden")) ||
-      Boolean(this.windowsPopover && !this.windowsPopover.classList.contains("hidden"))
-    );
+    const popovers = [
+      this.filePopover,
+      this.editPopover,
+      this.windowsPopover,
+      this.helpPopover,
+      this.shortcutsPopover,
+      this.layersPopover,
+    ];
+    return popovers.some((p) => Boolean(p && !p.classList.contains("hidden")));
   }
 
   closePopovers() {
-    this.layersPopover?.classList.add("hidden");
-    this.btnLayersMenu?.classList.remove("active");
-    this.windowsPopover?.classList.add("hidden");
-    this.btnWindowsMenu?.classList.remove("active");
+    [
+      this.filePopover,
+      this.editPopover,
+      this.windowsPopover,
+      this.helpPopover,
+      this.shortcutsPopover,
+      this.layersPopover,
+    ].forEach((p) => p?.classList.add("hidden"));
+
+    [
+      this.btnFileMenu,
+      this.btnEditMenu,
+      this.btnWindowsMenu,
+      this.btnHelpMenu,
+      this.btnShortcutsQuick,
+      this.btnLayersMenu,
+    ].forEach((b) => b?.classList.remove("active"));
   }
 
   syncWindowsMenuUI() {
@@ -384,8 +629,13 @@ export class HudUI {
   }
 
   syncFlashUI() {
-    this.btnFlashFreeze.classList.toggle("active", store.flashFreeze);
-    this.btnFlashFreeze.textContent = store.flashFreeze ? "❄ Congelado" : "⚡ Flash";
+    if (this.chkFlashFreeze) this.chkFlashFreeze.checked = Boolean(store.flashFreeze);
+    if (this.btnLayersMenu) {
+      this.btnLayersMenu.textContent = store.flashFreeze ? "👁 Capas ❄ ▾" : "👁 Capas ▾";
+    }
+    if (this.btnAutoSize) {
+      this.btnAutoSize.textContent = store.flashFreeze ? "Auto-Size ❄" : "Auto-Size";
+    }
   }
 
   toggleSidebar() {

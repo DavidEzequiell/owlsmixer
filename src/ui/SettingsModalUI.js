@@ -14,9 +14,12 @@ export class SettingsModalUI {
       prefs: document.getElementById("tab-prefs"),
       manual: document.getElementById("tab-manual"),
       guide: document.getElementById("tab-guide"),
+      about: document.getElementById("tab-about"),
     };
 
+    // Controles de Preferencias
     this.optSkin = document.getElementById("opt-skin");
+    this.optGraphicsQuality = document.getElementById("opt-graphics-quality");
     this.optVolUnit = document.getElementById("opt-vol-unit");
     this.optZMode = document.getElementById("opt-z-mode");
     this.optReverbCubes = document.getElementById("opt-show-reverb-cubes");
@@ -24,34 +27,35 @@ export class SettingsModalUI {
     this.optFreqBands = document.getElementById("opt-show-freq-bands");
     this.optFloorShadows = document.getElementById("opt-show-floor-shadows");
     this.optDropLines = document.getElementById("opt-show-drop-lines");
+    this.optTrackIcons = document.getElementById("opt-show-track-icons");
+    this.optTrackNames = document.getElementById("opt-show-track-names");
     this.optEqTips = document.getElementById("opt-show-eq-tips");
     this.optFreqSizing = document.getElementById("opt-freq-sizing");
+    this.optAutoSize = document.getElementById("opt-auto-size");
+    this.optHideEmptyTracks = document.getElementById("opt-hide-empty-tracks");
+    this.optAutoFadeSilent = document.getElementById("opt-auto-fade-silent");
+    this.optPresetRelativeVol = document.getElementById("opt-preset-relative-vol");
 
-    // Inyecta controles extra dentro de Preferencias
-    this.optGraphicsQuality = this._ensureQualityControl();
-    this.optAutoSize = this._ensureAutoSizeControl();
-    const extra3d = this._ensureExtra3DControls();
-    this.optTrackIcons = extra3d.optTrackIcons;
-    this.optTrackNames = extra3d.optTrackNames;
-    this.optAutoFadeSilent = extra3d.optAutoFadeSilent;
+    // Templates de colores
+    this.selColorTemplate = document.getElementById("opt-color-template");
+    this.colorTemplateDesc = document.getElementById("opt-color-tpl-desc");
+    this.colorRolesGrid = document.getElementById("opt-color-roles-grid");
+    this.btnApplyColorTemplate = document.getElementById("btn-apply-color-template");
+    this.btnResetCustomColors = document.getElementById("btn-reset-custom-colors");
+    this.colorStatusEl = document.getElementById("opt-color-status");
 
-    const colorCtrls = this._ensureColorTemplateControls();
-    this.selColorTemplate = colorCtrls.selColorTemplate;
-    this.colorTemplateDesc = colorCtrls.descEl;
-    this.colorRolesGrid = colorCtrls.rolesGrid;
-    this.btnApplyColorTemplate = colorCtrls.btnApply;
-    this.btnResetCustomColors = colorCtrls.btnResetCustom;
-    this.colorStatusEl = colorCtrls.statusEl;
+    // Perfiles de sesión
+    this.sessionsListEl = document.getElementById("opt-sessions-list");
+    this.btnClearSession = document.getElementById("btn-clear-current-session");
+    this.btnClearAllSessions = document.getElementById("btn-clear-all-sessions");
+    this.sessionStatusEl = document.getElementById("opt-session-status");
 
-    const sessCtrls = this._ensureSessionControls();
-    this.btnClearSession = sessCtrls.btnClearSession;
-    this.btnClearAllSessions = sessCtrls.btnClearAllSessions;
-    this.sessionStatusEl = sessCtrls.statusEl;
-
-    // Despeja el Dock inferior moviendo Auto-Size a Opciones
+    // Despeja el Dock inferior manteniendo Auto-Size en Opciones
     document.getElementById("btn-auto-size")?.classList.add("hidden");
 
-    // Easter Egg David Gibson VHS
+    // Acerca de + Easter Egg David Gibson VHS
+    this.aboutVersionPill = document.getElementById("about-version-pill");
+    this.btnAboutEasterEgg = document.getElementById("btn-about-easter-egg");
     this.versionBtn = document.getElementById("app-version-egg");
     this.eggPanel = document.getElementById("easter-egg-panel");
     this.btnEggSkin97 = document.getElementById("btn-egg-skin97");
@@ -59,6 +63,7 @@ export class SettingsModalUI {
     this.eggTimer = null;
 
     if (this.versionBtn) this.versionBtn.textContent = `v${APP_VERSION}`;
+    if (this.aboutVersionPill) this.aboutVersionPill.textContent = `v${APP_VERSION}`;
 
     this.populateSkins();
     this.populateGraphicsQuality();
@@ -70,13 +75,7 @@ export class SettingsModalUI {
     });
 
     this.tabs.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const key = btn.dataset.tab;
-        this.tabs.forEach((b) => b.classList.toggle("active", b === btn));
-        Object.entries(this.tabPanels).forEach(([k, panel]) => {
-          panel?.classList.toggle("hidden", k !== key);
-        });
-      });
+      btn.addEventListener("click", () => this.setActiveTab(btn.dataset.tab));
     });
 
     this.optSkin.addEventListener("change", () => {
@@ -94,12 +93,14 @@ export class SettingsModalUI {
     this.optFreqBands.addEventListener("change", () => store.updateSettings({ showFreqBands: this.optFreqBands.checked }));
     this.optFloorShadows.addEventListener("change", () => store.updateSettings({ showFloorShadows: this.optFloorShadows.checked }));
     this.optDropLines.addEventListener("change", () => store.updateSettings({ showDropLines: this.optDropLines.checked }));
+    this.optTrackIcons?.addEventListener("change", () => store.updateSettings({ showTrackIcons: this.optTrackIcons.checked }));
+    this.optTrackNames?.addEventListener("change", () => store.updateSettings({ showTrackNames: this.optTrackNames.checked }));
     this.optEqTips.addEventListener("change", () => store.updateSettings({ showEqTips: this.optEqTips.checked }));
     this.optFreqSizing.addEventListener("change", () => store.updateSettings({ freqSizing: this.optFreqSizing.checked }));
     this.optAutoSize?.addEventListener("change", () => store.updateSettings({ autoSize: this.optAutoSize.checked }));
-    this.optTrackIcons?.addEventListener("change", () => store.updateSettings({ showTrackIcons: this.optTrackIcons.checked }));
-    this.optTrackNames?.addEventListener("change", () => store.updateSettings({ showTrackNames: this.optTrackNames.checked }));
+    this.optHideEmptyTracks?.addEventListener("change", () => store.updateSettings({ hideEmptyTracks: this.optHideEmptyTracks.checked }));
     this.optAutoFadeSilent?.addEventListener("change", () => store.updateSettings({ autoFadeSilent: this.optAutoFadeSilent.checked }));
+    this.optPresetRelativeVol?.addEventListener("change", () => store.updateSettings({ presetRelativeVol: this.optPresetRelativeVol.checked }));
 
     this.selColorTemplate?.addEventListener("change", () => {
       this.selColorTemplate.blur();
@@ -155,124 +156,12 @@ export class SettingsModalUI {
     this.syncFromStore();
   }
 
-  _ensureQualityControl() {
-    const existing = document.getElementById("opt-graphics-quality");
-    if (existing) return existing;
-
-    const skinRow = this.optSkin?.closest(".setting-row");
-    if (!skinRow?.parentNode) return null;
-
-    const row = document.createElement("div");
-    row.className = "setting-row";
-    row.innerHTML = `
-      <div>
-        <strong>Calidad gráfica 3D
-          <span class="help-icon" data-help="Rendimiento: 30 FPS, resolución 1x, esferas simples y desactiva sombras del piso, niebla y luces extra para liberar GPU. Balanceado: 60 FPS recomendado. Studio Ultra: 60 FPS, HiDPI 2x, esferas 48×36, ACESFilmic e iluminación de estudio.">?</span>
-        </strong>
-        <div class="muted-note" style="margin:2px 0 0;">Ajusta resolución, detalle de esferas, sombras, iluminación y FPS sin reiniciar.</div>
-      </div>
-      <select id="opt-graphics-quality"></select>
-    `;
-    skinRow.parentNode.insertBefore(row, skinRow.nextSibling);
-    return row.querySelector("#opt-graphics-quality");
-  }
-
-  _ensureAutoSizeControl() {
-    const existing = document.getElementById("opt-auto-size");
-    if (existing) return existing;
-
-    const freqRow = this.optFreqSizing?.closest(".setting-row");
-    if (!freqRow?.parentNode) return null;
-
-    const row = document.createElement("div");
-    row.className = "setting-row";
-    row.innerHTML = `
-      <div>
-        <strong>Auto-Size dinámico (Crest + HPF EQ)</strong>
-        <div class="muted-note" style="margin:2px 0 0;">Ajusta el radio según densidad dinámica y cortes de graves (&lt;300 Hz). Desactivalo para escalar manual.</div>
-      </div>
-      <input type="checkbox" id="opt-auto-size" />
-    `;
-    freqRow.parentNode.insertBefore(row, freqRow.nextSibling);
-    return row.querySelector("#opt-auto-size");
-  }
-
-  _ensureExtra3DControls() {
-    const anchorRow = (this.optDropLines || this.optFloorShadows)?.closest(".setting-row");
-    const insertAfter = (ref, id, title, desc) => {
-      const existing = document.getElementById(id);
-      if (existing) return existing;
-      if (!ref?.parentNode) return null;
-      const row = document.createElement("div");
-      row.className = "setting-row";
-      row.innerHTML = `
-        <div>
-          <strong>${title}</strong>
-          <div class="muted-note" style="margin:2px 0 0;">${desc}</div>
-        </div>
-        <input type="checkbox" id="${id}" />
-      `;
-      ref.parentNode.insertBefore(row, ref.nextSibling);
-      return row.querySelector(`#${id}`);
-    };
-
-    const optTrackIcons = insertAfter(
-      anchorRow,
-      "opt-show-track-icons",
-      "Iconos de instrumentos en 3D",
-      "Muestra el icono vectorial SVG del rol centrado en la cara frontal de cada esfera."
-    );
-    const optTrackNames = insertAfter(
-      optTrackIcons?.closest(".setting-row") || anchorRow,
-      "opt-show-track-names",
-      "Nombres de pista en 3D",
-      "Muestra el texto con el nombre de cada pista. Podés combinar solo iconos, solo nombres o vista limpia."
-    );
-    const optAutoFadeSilent = insertAfter(
-      optTrackNames?.closest(".setting-row") || anchorRow,
-      "opt-auto-fade-silent",
-      "Ocultar pistas sin audio durante Play",
-      "Desvanece pistas sin clips activos o en silencio al reproducir (vuelven al pausar o apenas entra señal)."
-    );
-
-    return { optTrackIcons, optTrackNames, optAutoFadeSilent };
-  }
-
-  _ensureColorTemplateControls() {
-    let row = document.getElementById("opt-color-template-row");
-    if (!row && this.tabPanels.prefs) {
-      row = document.createElement("div");
-      row.id = "opt-color-template-row";
-      row.className = "setting-row";
-      row.style.flexDirection = "column";
-      row.style.alignItems = "stretch";
-      row.style.gap = "8px";
-      row.innerHTML = `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <div>
-            <strong>Colores por instrumento (Templates)</strong>
-            <div id="opt-color-tpl-desc" class="muted-note" style="margin:2px 0 0;"></div>
-          </div>
-          <select id="opt-color-template"></select>
-        </div>
-        <div id="opt-color-roles-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(122px,1fr));gap:4px;"></div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button type="button" id="btn-apply-color-template" class="mini-btn">Aplicar colores a la sesión</button>
-          <button type="button" id="btn-reset-custom-colors" class="mini-btn hidden">Restablecer mis colores</button>
-          <span id="opt-color-status" class="muted-note" style="margin:0;"></span>
-        </div>
-      `;
-      this.tabPanels.prefs.appendChild(row);
-    }
-
-    return {
-      selColorTemplate: document.getElementById("opt-color-template"),
-      descEl: document.getElementById("opt-color-tpl-desc"),
-      rolesGrid: document.getElementById("opt-color-roles-grid"),
-      btnApply: document.getElementById("btn-apply-color-template"),
-      btnResetCustom: document.getElementById("btn-reset-custom-colors"),
-      statusEl: document.getElementById("opt-color-status"),
-    };
+  setActiveTab(key = "prefs") {
+    const valid = this.tabPanels[key] ? key : "prefs";
+    this.tabs.forEach((b) => b.classList.toggle("active", b.dataset.tab === valid));
+    Object.entries(this.tabPanels).forEach(([k, panel]) => {
+      panel?.classList.toggle("hidden", k !== valid);
+    });
   }
 
   populateColorTemplates() {
@@ -335,40 +224,6 @@ export class SettingsModalUI {
       cell.append(inp, span);
       this.colorRolesGrid.appendChild(cell);
     }
-  }
-
-  _ensureSessionControls() {
-    let row = document.getElementById("opt-session-autosave-row");
-    if (!row && this.tabPanels.prefs) {
-      row = document.createElement("div");
-      row.id = "opt-session-autosave-row";
-      row.className = "setting-row";
-      row.style.flexDirection = "column";
-      row.style.alignItems = "stretch";
-      row.style.gap = "8px";
-      row.innerHTML = `
-        <div>
-          <strong>Perfiles autoguardados por proyecto</strong>
-          <div class="muted-note" style="margin:2px 0 0;">
-            Owls guarda tus roles 3D, alturas Y, grupos virtuales, bancos A/B/C/D y escenas por cada proyecto de Ableton y los restaura solos al volver a abrirlo.
-          </div>
-          <div id="opt-session-status" class="muted-note" style="margin:4px 0 0;"></div>
-        </div>
-        <div id="opt-sessions-list" style="display:flex;flex-direction:column;gap:4px;max-height:150px;overflow-y:auto;"></div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" id="btn-clear-current-session" class="mini-btn">Limpiar perfil actual</button>
-          <button type="button" id="btn-clear-all-sessions" class="mini-btn">Borrar todos</button>
-        </div>
-      `;
-      this.tabPanels.prefs.appendChild(row);
-    }
-
-    this.sessionsListEl = document.getElementById("opt-sessions-list");
-    return {
-      btnClearSession: document.getElementById("btn-clear-current-session"),
-      btnClearAllSessions: document.getElementById("btn-clear-all-sessions"),
-      statusEl: document.getElementById("opt-session-status"),
-    };
   }
 
   syncSessionControls(customMsg = "") {
@@ -464,7 +319,24 @@ export class SettingsModalUI {
     });
   }
 
+  toggleEasterEggPanel(forceOpen = null) {
+    if (!this.eggPanel) return;
+    const willOpen = forceOpen !== null ? forceOpen : this.eggPanel.classList.contains("hidden");
+    this.eggPanel.classList.toggle("hidden", !willOpen);
+    if (this.versionBtn) {
+      this.versionBtn.textContent = willOpen ? "📼 VHS '97" : `v${APP_VERSION}`;
+    }
+    if (willOpen) {
+      this.eggPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
   initEasterEgg() {
+    this.btnAboutEasterEgg?.addEventListener("click", () => {
+      this.btnAboutEasterEgg.blur();
+      this.toggleEasterEggPanel();
+    });
+
     this.versionBtn?.addEventListener("click", (e) => {
       e.stopPropagation();
       this.versionBtn.blur();
@@ -473,11 +345,7 @@ export class SettingsModalUI {
 
       if (this.eggClicks >= 5) {
         this.eggClicks = 0;
-        if (!this.eggPanel) return;
-        const wasHidden = this.eggPanel.classList.contains("hidden");
-        this.eggPanel.classList.toggle("hidden", !wasHidden);
-        this.versionBtn.textContent = wasHidden ? "📼 VHS '97" : `v${APP_VERSION}`;
-        if (wasHidden) this.eggPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        this.toggleEasterEggPanel();
         return;
       }
 
@@ -514,8 +382,9 @@ export class SettingsModalUI {
     return !this.backdrop.classList.contains("hidden");
   }
 
-  open() {
+  open(tab = "prefs") {
     this.syncFromStore();
+    this.setActiveTab(tab);
     this.backdrop.classList.remove("hidden");
   }
 
@@ -534,12 +403,14 @@ export class SettingsModalUI {
     this.optFreqBands.checked = s.showFreqBands;
     this.optFloorShadows.checked = s.showFloorShadows !== false;
     this.optDropLines.checked = s.showDropLines !== false;
+    if (this.optTrackIcons) this.optTrackIcons.checked = s.showTrackIcons !== false;
+    if (this.optTrackNames) this.optTrackNames.checked = s.showTrackNames !== false;
     this.optEqTips.checked = s.showEqTips;
     this.optFreqSizing.checked = s.freqSizing;
     if (this.optAutoSize) this.optAutoSize.checked = s.autoSize !== false;
-    if (this.optTrackIcons) this.optTrackIcons.checked = s.showTrackIcons !== false;
-    if (this.optTrackNames) this.optTrackNames.checked = s.showTrackNames !== false;
+    if (this.optHideEmptyTracks) this.optHideEmptyTracks.checked = s.hideEmptyTracks !== false;
     if (this.optAutoFadeSilent) this.optAutoFadeSilent.checked = Boolean(s.autoFadeSilent);
+    if (this.optPresetRelativeVol) this.optPresetRelativeVol.checked = Boolean(s.presetRelativeVol);
     if (this.selColorTemplate) this.selColorTemplate.value = s.colorTemplate || "art_of_mixing";
     this.renderColorTemplatePreview();
     this.syncSessionControls();

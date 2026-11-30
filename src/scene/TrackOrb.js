@@ -36,7 +36,8 @@ function getSharedOrbGeos(qualityKey = "balanced") {
     sphere:    new THREE.SphereGeometry(1, s.sphereW, s.sphereH),
     shadow:    new THREE.CircleGeometry(1, s.circle),
     ring:      new THREE.RingGeometry(0.18, 0.28, s.ring),
-    lockRing:  new THREE.RingGeometry(1.12, 1.24, s.lock),
+    lockRing:  new THREE.RingGeometry(1.13, 1.25, s.lock),
+    lockCage:  new THREE.TorusGeometry(1.09, 0.032, 8, s.torusT),
     busOrbit:  new THREE.TorusGeometry(1.28, 0.045, s.torusR, s.torusT),
     carveRing: new THREE.TorusGeometry(1.10, 0.028, 8, s.torusT),
   };
@@ -52,6 +53,7 @@ export function disposeUnusedOrbGeometryPools(activeQualityKey = "balanced") {
     pool.shadow.dispose();
     pool.ring.dispose();
     pool.lockRing.dispose();
+    pool.lockCage.dispose();
     pool.busOrbit.dispose();
     pool.carveRing.dispose();
     sharedGeoPools.delete(key);
@@ -94,11 +96,31 @@ export function makeTextSprite(text, textColor = "#ffffff", fontSize = 24, withB
 
 // Sprite estilo "The Art of Mixing" centrado sobre la cara frontal de la esfera:
 // renderiza SVG vectorial y/o tipografía limpia con contorno suave (sin caja negra)
-function drawOrbFaceCanvas(canvas, { iconImg, name, showIcons, showNames, locked }) {
+function drawLockBadge(ctx, cx, cy) {
+  ctx.save();
+  ctx.fillStyle = "rgba(180, 83, 9, 0.94)";
+  ctx.strokeStyle = "#fde68a";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(cx - 22, cy - 18, 44, 36, 10);
+  ctx.fill();
+  ctx.stroke();
+  ctx.font = "700 22px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText("🔒", cx, cy + 1);
+  ctx.restore();
+}
+
+function drawOrbFaceCanvas(canvas, { iconImg, name, showIcons, showNames, locked, skinKey }) {
   const ctx = canvas.getContext("2d");
   const w = canvas.width;
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
+
+  const isWinamp = skinKey === "winamp_classic";
+  const isRetroHard = skinKey === "gibson_90s" || skinKey === "macintosh_classic";
 
   const drawCleanText = (txt, x, y, maxW, fontPx) => {
     let size = fontPx;
@@ -109,46 +131,49 @@ function drawOrbFaceCanvas(canvas, { iconImg, name, showIcons, showNames, locked
     }
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.lineJoin = "round";
+    ctx.lineJoin = isRetroHard ? "miter" : "round";
     ctx.lineWidth = Math.max(5, Math.round(size * 0.16));
-    ctx.strokeStyle = "rgba(6, 10, 18, 0.88)";
-    ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
-    ctx.shadowBlur = 8;
+    ctx.strokeStyle = isWinamp ? "rgba(3, 18, 8, 0.94)" : "rgba(6, 10, 18, 0.90)";
+    ctx.shadowColor = isWinamp ? "rgba(0, 255, 65, 0.45)" : "rgba(0, 0, 0, 0.72)";
+    ctx.shadowBlur = isRetroHard ? 0 : 8;
+    if (isRetroHard) {
+      ctx.shadowOffsetX = 2;
+      ctx.shadowOffsetY = 2;
+    }
     ctx.strokeText(txt, x, y, maxW);
     ctx.shadowBlur = 0;
-    ctx.fillStyle = "#ffffff";
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.fillStyle = isWinamp ? "#c8ffd4" : "#ffffff";
     ctx.fillText(txt, x, y, maxW);
   };
 
   const drawVectorIcon = (cx, cy, size) => {
     if (!iconImg) return;
     ctx.save();
-    ctx.shadowColor = "rgba(4, 8, 16, 0.90)";
-    ctx.shadowBlur = 10;
+    ctx.shadowColor = isWinamp ? "rgba(0, 255, 65, 0.55)" : "rgba(4, 8, 16, 0.90)";
+    ctx.shadowBlur = isRetroHard ? 0 : 10;
+    ctx.shadowOffsetX = isRetroHard ? 2 : 0;
     ctx.shadowOffsetY = 2;
     ctx.drawImage(iconImg, cx - size / 2, cy - size / 2, size, size);
     ctx.restore();
   };
 
-  const labelTxt = (locked ? "🔒 " : "") + String(name || "").trim();
+  const labelTxt = String(name || "").trim();
 
   if (showIcons && !showNames) {
     drawVectorIcon(w / 2, h / 2, Math.min(w, h) * 0.68);
-    if (locked) {
-      ctx.font = "700 32px ui-sans-serif, system-ui, sans-serif";
-      ctx.textAlign = "right";
-      ctx.textBaseline = "top";
-      ctx.fillText("🔒", w - 18, 14);
-    }
+    if (locked) drawLockBadge(ctx, w - 34, 30);
   } else if (!showIcons && showNames) {
-    drawCleanText(labelTxt, w / 2, h / 2, w - 32, 54);
+    drawCleanText((locked ? "🔒 " : "") + labelTxt, w / 2, h / 2, w - 32, 54);
   } else if (showIcons && showNames) {
     drawVectorIcon(w / 2, h * 0.36, 104);
     drawCleanText(labelTxt, w / 2, h * 0.77, w - 32, 42);
+    if (locked) drawLockBadge(ctx, w / 2 + 78, 34);
   }
 }
 
-function createOrbFaceSprite({ iconKey, name, showIcons, showNames, locked, isStillCurrent }) {
+function createOrbFaceSprite({ iconKey, skinKey, name, showIcons, showNames, locked, isStillCurrent }) {
   const iconOnly = showIcons && !showNames;
   const textOnly = !showIcons && showNames;
 
@@ -156,7 +181,7 @@ function createOrbFaceSprite({ iconKey, name, showIcons, showNames, locked, isSt
   canvas.width = iconOnly ? 256 : 512;
   canvas.height = iconOnly ? 256 : textOnly ? 160 : 240;
 
-  drawOrbFaceCanvas(canvas, { iconImg: null, name, showIcons, showNames, locked });
+  drawOrbFaceCanvas(canvas, { iconImg: null, name, showIcons, showNames, locked, skinKey });
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -174,9 +199,9 @@ function createOrbFaceSprite({ iconKey, name, showIcons, showNames, locked, isSt
   sprite.userData._mode = iconOnly ? "icon" : textOnly ? "text" : "both";
 
   if (showIcons) {
-    loadRoleIconImage(iconKey).then((img) => {
+    loadRoleIconImage(iconKey, skinKey).then((img) => {
       if (typeof isStillCurrent === "function" && !isStillCurrent(sprite)) return;
-      drawOrbFaceCanvas(canvas, { iconImg: img, name, showIcons, showNames, locked });
+      drawOrbFaceCanvas(canvas, { iconImg: img, name, showIcons, showNames, locked, skinKey });
       tex.needsUpdate = true;
     }).catch(() => {});
   }
@@ -238,13 +263,32 @@ export class TrackOrb {
       this.group.add(this.busOrbit);
     }
 
-    // Aro dorado para pistas bloqueadas (🔒)
-    this.lockRing = new THREE.Mesh(
-      geos.lockRing,
-      new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
-    );
+    // Referencia visual 3D clara para pistas bloqueadas (🔒): halo frontal + jaula de bandas ámbar cruzadas
+    const lockMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+    });
+    this.lockRing = new THREE.Mesh(geos.lockRing, lockMat);
     this.lockRing.visible = false;
     this.group.add(this.lockRing);
+
+    const cageMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.lockCageA = new THREE.Mesh(geos.lockCage, cageMat);
+    this.lockCageA.rotation.set(Math.PI / 4, Math.PI / 4, 0);
+    this.lockCageA.visible = false;
+    this.group.add(this.lockCageA);
+
+    this.lockCageB = new THREE.Mesh(geos.lockCage, cageMat);
+    this.lockCageB.rotation.set(-Math.PI / 4, -Math.PI / 4, 0);
+    this.lockCageB.visible = false;
+    this.group.add(this.lockCageB);
 
     // Aro cian/menta discreto para pistas esculpidas con Priorizar (EQ carving / Duck)
     this.carveRing = new THREE.Mesh(
@@ -297,6 +341,8 @@ export class TrackOrb {
     this.shadowDisc.geometry = geos.shadow;
     this.ring.geometry = geos.ring;
     this.lockRing.geometry = geos.lockRing;
+    this.lockCageA.geometry = geos.lockCage;
+    this.lockCageB.geometry = geos.lockCage;
     this.carveRing.geometry = geos.carveRing;
     if (this.busOrbit) this.busOrbit.geometry = geos.busOrbit;
   }
@@ -304,8 +350,9 @@ export class TrackOrb {
   rebuildLabel() {
     const showIcons = store.settings.showTrackIcons !== false;
     const showNames = store.settings.showTrackNames !== false;
+    const skinKey = store.settings.skin || "gibson_dark";
     const iconKey = getRoleIconKey(this.item.role, this.item.isGroup);
-    const nextKey = `${showIcons ? 1 : 0}|${showNames ? 1 : 0}|${iconKey}|${this.item.locked ? 1 : 0}|${this.item.isGroup ? 1 : 0}|${this.item.name}`;
+    const nextKey = `${skinKey}|${showIcons ? 1 : 0}|${showNames ? 1 : 0}|${iconKey}|${this.item.locked ? 1 : 0}|${this.item.isGroup ? 1 : 0}|${this.item.name}`;
 
     if (this._lastLabelKey === nextKey && (this.label || (!showIcons && !showNames))) return;
     this._lastLabelKey = nextKey;
@@ -321,6 +368,7 @@ export class TrackOrb {
 
     this.label = createOrbFaceSprite({
       iconKey,
+      skinKey,
       name: this.item.name,
       showIcons,
       showNames,
@@ -337,6 +385,7 @@ export class TrackOrb {
     this.mesh.material.needsUpdate = true;
     this.reverbCube.material.color.setHex(skinScene.reverbCube);
     this.reverbWire.material.color.setHex(skinScene.reverbCube);
+    this.rebuildLabel();
   }
 
   updateColor(hex) {
@@ -370,7 +419,8 @@ export class TrackOrb {
   sync(camera, anySoloOverride = null) {
     const item = this.item;
     const { settings } = store;
-    const baseVisible = store.viewMode === "mix" && !item.hidden && !(item.isGroup && !store.showBuses);
+    const hiddenAsEmpty = Boolean(settings.hideEmptyTracks && item.isEmpty);
+    const baseVisible = store.viewMode === "mix" && !item.hidden && !hiddenAsEmpty && !(item.isGroup && !store.showBuses);
     if (!baseVisible) {
       this.group.visible = false;
       item._isSilentHidden = false;
@@ -493,11 +543,19 @@ export class TrackOrb {
     }
 
     this.lockRing.visible = item.locked;
+    this.lockCageA.visible = item.locked;
+    this.lockCageB.visible = item.locked;
     if (item.locked) {
       this.lockRing.position.set(x, y, z);
-      this.lockRing.scale.setScalar(Math.max(rx, ry) * 1.05);
-      this.lockRing.material.opacity = 0.85 * silenceFade;
+      this.lockRing.scale.setScalar(Math.max(rx, ry) * 1.07);
+      this.lockRing.material.opacity = 0.92 * silenceFade;
       if (camera) this.lockRing.lookAt(camera.position);
+
+      this.lockCageA.position.set(x, y, z);
+      this.lockCageA.scale.set(rx * 1.04, ry * 1.04, rz * 1.04);
+      this.lockCageB.position.set(x, y, z);
+      this.lockCageB.scale.set(rx * 1.04, ry * 1.04, rz * 1.04);
+      this.lockCageA.material.opacity = 0.72 * silenceFade;
     }
 
     // Reflejo visual 3D de Priorizar (pulso cian/menta al recortar + aro discreto persistente)
@@ -606,7 +664,7 @@ export class TrackOrb {
     this.dropLine.material.opacity = (isSilent ? 0.07 : (isSelected ? 0.72 : 0.35)) * silenceFade;
     this.ring.material.opacity = (isSilent ? 0.12 : (isSelected ? 0.9 : 0.55)) * silenceFade;
 
-    const baseGlow = item.solo ? 0.78 : (isSelected ? 0.58 : 0.20);
+    const baseGlow = item.solo ? 0.78 : (isSelected ? 0.58 : (item.locked ? 0.12 : 0.20));
     this.mesh.material.emissiveIntensity = isSilent ? 0.05 : baseGlow + item.smoothMeter * 0.42 + carveFlashBoost;
   }
 
@@ -621,6 +679,7 @@ export class TrackOrb {
     this.ring.material.dispose();
     this.lockRing.material.dispose();
     this.carveRing.material.dispose();
+    this.lockCageA.material.dispose();
     if (this.busOrbit) {
       this.busOrbit.material.dispose();
     }

@@ -206,7 +206,12 @@ const hud = new HudUI({
   onUndo: performUndo,
   onRedo: performRedo,
   onCamera: (cam) => stage.setCameraView(cam),
-  onOpenSettings: () => settingsModal.open(),
+  onOpenSettings: (tab = "prefs") => settingsModal.open(tab),
+  onOpenStartScreen: async () => {
+    const choice = await startScreen.openStartScreen({ preferDemo: shouldStartInDemo() });
+    if (choice === "demo") startDemoMode();
+    else await bootAbletonLive();
+  },
   onTogglePresets: () => presetsModal.toggle(),
   onImportMix: handleImportMix,
 });
@@ -261,7 +266,8 @@ function runMixAnalysis(forceUI = false) {
     store.tracks,
     stage.orbs,
     store.reverbInfo.decay,
-    store.settings.lufsTarget
+    store.settings.lufsTarget,
+    store.ignoredCollisions
   );
   stage.updateCollisions(store.mixAnalysis.collisions);
   psychoPanel.updateAnalysis(forceUI);
@@ -289,16 +295,18 @@ document.getElementById("btn-reopen-start")?.addEventListener("click", async () 
   else await bootAbletonLive();
 });
 
-new Interaction3D(stage, {
+const interaction = new Interaction3D(stage, {
   onUndo: performUndo,
   onRedo: performRedo,
-  onEscape: () => {
-    if (startScreen.isWelcomeOpen()) startScreen.closeWelcome();
+  onEscape: async () => {
+    if (interaction.isContextMenuOpen()) interaction.closeContextMenu();
+    else if (startScreen.isWelcomeOpen()) startScreen.closeWelcome();
     else if (sidebar.isColorPopoverOpen()) sidebar.closeColorPopover();
     else if (hud.hasOpenPopover()) hud.closePopovers();
     else if (presetsModal.isPdfOpen()) presetsModal.closePdf();
     else if (settingsModal.isOpen()) settingsModal.close();
     else if (presetsModal.isOpen()) presetsModal.close();
+    else if (interaction.isFocusSoloActive()) await interaction.exitFocusSolo();
     else store.setSelection([]);
   },
 });
@@ -374,11 +382,12 @@ store.on("settings", (s) => {
   hud.syncSettingsUI();
   sidebar.updateReverbUI();
   sidebar.updateInspector();
+  sidebar.renderGroupsBar();
+  sidebar.renderTrackList();
   presetsModal.refreshMeta();
   settingsModal.syncFromStore();
   runMixAnalysis();
 });
-
 store.on("tracks-loaded", () => {
   stage.rebuildOrbs();
   sidebar.renderGroupsBar();
@@ -405,6 +414,13 @@ store.on("track-renamed", (item) => {
   sidebar.renderGroupsBar();
   sidebar.updateInspector();
   hud.syncViewModeUI();
+});
+
+store.on("track-lock-changed", (item) => {
+  stage.rebuildOrbLabel(item);
+  stage.updateOrb(item);
+  sidebar.renderTrackList();
+  sidebar.updateInspector();
 });
 
 store.on("track-color-changed", (item) => {
@@ -484,7 +500,10 @@ store.on("snapshot-applied", () => {
   hud.syncViewModeUI();
 });
 
-store.on("master-meter", () => psychoPanel.updateMasterMeter());
+store.on("master-meter", () => {
+  psychoPanel.updateMasterMeter();
+  hud.updateMasterMeter();
+});
 store.on("scenes-changed", () => sidebar.syncScenesUI());
 store.on("song-time", (beats) => sidebar.updateSongBar(beats));
 

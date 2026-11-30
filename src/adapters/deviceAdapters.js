@@ -21,9 +21,12 @@ export const REVERB_ADAPTERS = [
   {
     id: "fabfilter_pro_r",
     label: "FabFilter Pro-R",
-    matchDevice: (name) => name.includes("pro-r") || name.includes("fabfilter"),
+    matchDevice: (name) =>
+      name.includes("pro-r") ||
+      name.includes("pro r") ||
+      (name.includes("fabfilter") && /\br\b|\br2\b/.test(name) && !name.includes("pro-q") && !name.includes("pro-c") && !name.includes("pro-l")),
     decayNames: ["space", "decay rate", "decay"],
-    predelayNames: ["pre-delay", "predelay"],
+    predelayNames: ["pre-delay", "predelay", "pre-delay time", "pre delay"],
   },
   {
     id: "valhalla_reverb",
@@ -271,7 +274,7 @@ export function normToParam(param, norm01) {
   return min + Math.max(0, Math.min(1, norm01)) * (max - min);
 }
 
-export async function bindReturnAReverb(returnTrack) {
+export async function bindReturnReverb(returnTrack) {
   if (!returnTrack) return null;
   let devices = [];
   try {
@@ -298,16 +301,23 @@ export async function bindReturnAReverb(returnTrack) {
       hydrateParamBounds(findParamByNames(params, adapter.predelayNames)),
     ]);
 
+    const adapterLabel =
+      adapter.id === "fabfilter_pro_r" && lowerName.includes("2")
+        ? "FabFilter Pro-R 2"
+        : adapter.label;
+
     return {
       device: dev,
       deviceName: rawName,
-      adapterName: adapter.label,
+      adapterName: adapterLabel,
       decayParam,
       predelayParam,
     };
   }
   return null;
 }
+
+export const bindReturnAReverb = bindReturnReverb;
 
 // Detección rápida en scanAll() sin bajar todos los parámetros de EQ todavía
 export async function findTrackEqDevice(track, cachedDevices = null) {

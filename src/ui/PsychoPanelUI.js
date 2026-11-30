@@ -1,6 +1,21 @@
 import { LUFS_TARGETS, formatFreq, computeCarvePlan } from "../engine/psychoacoustics.js";
-import { store } from "../store.js";
+import { store, clamp, formatPan } from "../store.js";
 import { abletonService } from "../services/abletonService.js";
+
+function previewNextPan(winner, loser) {
+  const prevPan = loser.pan ?? 0;
+  let dir = Math.sign(prevPan - (winner.pan ?? 0));
+  if (dir === 0) {
+    if (Math.abs(prevPan) > 0.1) dir = Math.sign(prevPan);
+    else dir = (loser.index ?? 0) % 2 === 0 ? -1 : 1;
+  }
+  const nextPan = clamp(prevPan + dir * 0.28, -1, 1);
+  return {
+    prevPan,
+    nextPan,
+    canMove: Math.abs(nextPan - prevPan) >= 0.02,
+  };
+}
 
 export class PsychoPanelUI {
   constructor() {
@@ -11,18 +26,18 @@ export class PsychoPanelUI {
     this.badgeZone = document.getElementById("badge-density-zone");
     this.barSpaceFill = document.getElementById("bar-space-fill");
     this.valLowEnd = document.getElementById("val-lowend-pct");
+    this.spectralRow = document.getElementById("spectral-balance-row");
+    this.btnRestoreIgnored = document.getElementById("btn-restore-ignored-cols");
+    this.btnRefresh = document.getElementById("btn-refresh-psycho");
     this.collisionList = document.getElementById("collision-list");
 
     this._forceRenderUntil = 0;
     this._feedbackTimer = null;
+    this._customWinners = new Map(); // pairKey -> winnerId elegido por el usuario con ⇄
+    this._recentlyWorked = new Map(); // pairKey -> { summary, at }
 
-    // Banner inline de feedback inmediato tras aplicar Priorizar / Pan / Duck
     this.feedbackEl = document.createElement("div");
     this.feedbackEl.className = "carve-feedback hidden";
-    this.feedbackEl.style.cssText =
-      "margin-bottom:6px;padding:6px 8px;border-radius:6px;font-size:11px;line-height:1.35;" +
-      "border:1px solid var(--ok, #22c55e);background:rgba(34,197,94,0.12);color:var(--text, inherit);" +
-      "display:flex;align-items:flex-start;justify-content:space-between;gap:6px;";
     if (this.collisionList?.parentElement) {
       this.collisionList.parentElement.insertBefore(this.feedbackEl, this.collisionList);
     }
@@ -40,9 +55,26 @@ export class PsychoPanelUI {
       store.updateSettings({ lufsTarget: this.selTarget.value });
     });
 
-    // Refresco inmediato ante cualquier recorte aplicado
+    this.btnRestoreIgnored?.addEventListener("click", () => {
+      this.btnRestoreIgnored.blur();
+      store.clearIgnoredCollisions();
+      this._forceRenderUntil = performance.now() + 1200;
+      this.updateAnalysis(true);
+    });
+
+    this.btnRefresh?.addEventListener("click", () => {
+      this.btnRefresh.blur();
+      this._recentlyWorked.clear();
+      this._forceRenderUntil = performance.now() + 1200;
+      store.emit("request-mix-analysis");
+    });
+
     store.on("carve-applied", (res) => {
-      this._forceRenderUntil = performance.now() + 1600;
+      this._forceRenderUntil = performance.now() + 2000;
+      if (res?.winnerId && res?.loserId) {
+        const key = store.collisionPairKey(res.winnerId, res.loserId);
+        this._recentlyWorked.set(key, { summary: res.summary, at: performance.now() });
+      }
       this.showCarveFeedback(res);
     });
   }
@@ -52,38 +84,33 @@ export class PsychoPanelUI {
     clearTimeout(this._feedbackTimer);
 
     const isOk = Boolean(res.ok);
-    this.feedbackEl.classList.remove("hidden");
-    this.feedbackEl.style.borderColor = isOk ? "var(--ok, #22c55e)" : "var(--warn, #f59e0b)";
-    this.feedbackEl.style.background = isOk ? "rgba(34,197,94,0.12)" : "rgba(245,158,11,0.14)";
+    this.feedbackEl.className = "carve-feedback" + (isOk ? "" : " is-warn");
     this.feedbackEl.innerHTML = "";
 
     const body = document.createElement("div");
     const mainLine = document.createElement("div");
-    mainLine.style.fontWeight = "600";
+    mainLine.style.fontWeight = "700";
     mainLine.textContent = `${isOk ? "✓" : "⚠"} ${res.summary}`;
     body.appendChild(mainLine);
 
     if (res.hint) {
       const hintLine = document.createElement("div");
-      hintLine.style.cssText = "opacity:0.82;font-size:10px;margin-top:2px;";
+      hintLine.style.cssText = "opacity:0.85;font-size:10px;margin-top:2px;";
       hintLine.textContent = res.hint;
       body.appendChild(hintLine);
     }
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
+    closeBtn.className = "icon-btn";
     closeBtn.textContent = "✕";
-    closeBtn.title = "Ocultar aviso";
-    closeBtn.style.cssText =
-      "background:transparent;border:none;color:inherit;cursor:pointer;font-size:11px;padding:0 2px;opacity:0.75;";
-    closeBtn.addEventListener("click", () => {
-      this.feedbackEl.classList.add("hidden");
-    });
+    closeBtn.title = "Cerrar aviso";
+    closeBtn.addEventListener("click", () => this.feedbackEl.classList.add("hidden"));
 
     this.feedbackEl.append(body, closeBtn);
     this._feedbackTimer = setTimeout(() => {
       this.feedbackEl.classList.add("hidden");
-    }, 8000);
+    }, 6500);
   }
 
   updateMasterMeter() {
@@ -93,21 +120,19 @@ export class PsychoPanelUI {
     if (!m.connected || !Number.isFinite(m.shortTermLufs) || m.shortTermLufs < -55) {
       this.valMasterLufs.textContent = "-- LUFS";
       this.valMasterLufs.style.color = "";
-      this.valMasterLufs.title = "Sin señal en el Master · Estimación por envolvente del vúmetro de Live (sin PCM)";
+      this.valMasterLufs.title = "Sin señal en el Master · Estimación por envolvente de Live (sin PCM)";
     } else {
       this.valMasterLufs.textContent = `~${m.shortTermLufs.toFixed(1)} LUFS`;
       const diff = m.shortTermLufs - target;
-      // Verde cerca del target, ámbar si pasa +1.5 LU, rojo si pasa +3.5 LU
       this.valMasterLufs.style.color =
         diff > 3.5 ? "var(--danger)" : diff > 1.5 ? "var(--warn)" : "var(--ok)";
 
       const peakStr = Number.isFinite(m.peakDb) ? `${m.peakDb.toFixed(1)} dBFS` : "-∞ dBFS";
-      const rawStr = typeof m.rawMeterMax === "number" ? m.rawMeterMax.toFixed(2) : "--";
       const crestStr = typeof m.crestEstimateDb === "number" ? `${m.crestEstimateDb.toFixed(1)} dB` : "--";
       const sign = diff >= 0 ? "+" : "";
       this.valMasterLufs.title =
         `Estimación por envolvente Live (sin PCM)\n` +
-        `Peak est.: ${peakStr} (vúmetro Live: ${rawStr}) · Dinámica: ${crestStr}\n` +
+        `Peak est.: ${peakStr} · Dinámica: ${crestStr}\n` +
         `Objetivo: ${target} LUFS (Δ ${sign}${diff.toFixed(1)} LU)`;
     }
 
@@ -127,14 +152,23 @@ export class PsychoPanelUI {
 
     this.valLowEnd.textContent = `${a.lowEndPct}%`;
     this.valLowEnd.style.color = a.lowEndPct > 45 ? "var(--warn)" : "";
-    if (a.spectralBalance) {
+
+    if (this.spectralRow && a.spectralBalance) {
       const sb = a.spectralBalance;
-      this.valLowEnd.title =
-        `Balance espectral (energía aparente): ` +
-        `Graves ${sb.low}% · Med-Graves ${sb.lowMid}% · Presencia ${sb.highMid}% · Aire ${sb.high}%`;
+      this.spectralRow.innerHTML =
+        `<span title="Graves (<250 Hz)">Low <b>${sb.low}%</b></span>` +
+        `<span title="Medios-graves (250–1000 Hz)">LoMid <b>${sb.lowMid}%</b></span>` +
+        `<span title="Presencia (1–5 kHz)">HiMid <b>${sb.highMid}%</b></span>` +
+        `<span title="Aire (>5 kHz)">High <b>${sb.high}%</b></span>`;
     }
 
-    // Permitir refresco inmediato tras click aunque el cursor siga en :hover
+    const ignoredCount = store.ignoredCollisions?.size || 0;
+    if (this.btnRestoreIgnored) {
+      this.btnRestoreIgnored.classList.toggle("hidden", ignoredCount === 0);
+      this.btnRestoreIgnored.textContent = `👁 Ignorados (${ignoredCount})`;
+    }
+
+    // Evitar que la lista salte mientras el usuario está posicionando el mouse sobre una tarjeta
     const allowWhileHover = force || performance.now() < this._forceRenderUntil;
     if (!allowWhileHover && this.collisionList.matches(":hover")) return;
     this.collisionList.innerHTML = "";
@@ -145,29 +179,42 @@ export class PsychoPanelUI {
     if (collisions.length === 0 && lowStereo.length === 0) {
       const ok = document.createElement("div");
       ok.className = "collision-ok";
-      ok.textContent = "✓ Sin enmascaramiento crítico detectado";
+      ok.textContent = ignoredCount > 0
+        ? "✓ Sin choques activos pendientes (hay pares marcados como intencionales)"
+        : "✓ Sin enmascaramiento crítico detectado";
       this.collisionList.appendChild(ok);
       return;
     }
 
-    collisions.slice(0, 4).forEach((c) => {
+    collisions.slice(0, 3).forEach((c) => {
       const card = document.createElement("div");
       card.className = "collision-card" + (c.isLowMud ? " is-mud" : "");
+
+      const pairKey = c.pairKey || store.collisionPairKey(c.a.id, c.b.id);
+      const customWinId = this._customWinners.get(pairKey);
+      const winnerId = customWinId && (customWinId === c.a.id || customWinId === c.b.id)
+        ? customWinId
+        : c.suggestedWinnerId;
+      const winner = winnerId === c.a.id ? c.a : c.b;
+      const loser = winner.id === c.a.id ? c.b : c.a;
 
       const masker = c.maskerId === c.a.id ? c.a : c.b;
       const masked = c.maskerId === c.a.id ? c.b : c.a;
       const arrow = c.isMutual ? "↔" : "→";
 
+      // Cabecera del choque + botón Ignorar
+      const topBar = document.createElement("div");
+      topBar.className = "collision-card-top";
+
       const headerBtn = document.createElement("button");
+      headerBtn.type = "button";
       headerBtn.className = "collision-item";
-      headerBtn.title = c.isMutual
-        ? "Enmascaramiento mutuo. Clic para seleccionar ambas pistas en el 3D"
-        : `${masker.name} enmascara a ${masked.name} (+${c.maskingDb} dB). Clic para seleccionar ambas pistas`;
+      headerBtn.title = "Clic para seleccionar ambas pistas en el mapa 3D";
 
       const tags = [];
       if (c.isLowMud) tags.push("Barro");
       else if (c.isUpward) tags.push("Upward");
-      if (c.isReverbMud) tags.push("Reverb");
+      if (c.involvesAmbience) tags.push("Amb/FX");
       const tagStr = tags.length > 0 ? ` · ${tags.join("/")}` : "";
 
       const namesSpan = document.createElement("span");
@@ -176,8 +223,7 @@ export class PsychoPanelUI {
 
       const metaSpan = document.createElement("span");
       metaSpan.className = "col-meta";
-      const dbTag = Number.isFinite(c.maskingDb) ? `+${c.maskingDb}dB` : `${c.overlapPct}%`;
-      metaSpan.textContent = `${dbTag} · ${formatFreq(c.avgHz)}${tagStr}`;
+      metaSpan.textContent = `+${c.maskingDb}dB · ${formatFreq(c.avgHz)}${tagStr}`;
 
       headerBtn.append(namesSpan, metaSpan);
       headerBtn.addEventListener("click", () => {
@@ -185,33 +231,71 @@ export class PsychoPanelUI {
         store.setSelection([c.a.id, c.b.id]);
       });
 
-      card.appendChild(headerBtn);
+      const btnIgnore = document.createElement("button");
+      btnIgnore.type = "button";
+      btnIgnore.className = "icon-btn col-ignore-btn";
+      btnIgnore.textContent = "✕";
+      btnIgnore.title = "Ignorar / aceptar este choque (es intencional, no volver a mostrar)";
+      btnIgnore.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._forceRenderUntil = performance.now() + 1200;
+        store.ignoreCollision(c.a.id, c.b.id);
+      });
 
-      // Mostrar si ya existe recorte EQ o Ducking aplicado en esta colisión
-      if (Array.isArray(c.appliedCuts) && c.appliedCuts.length > 0) {
+      topBar.append(headerBtn, btnIgnore);
+      card.appendChild(topBar);
+
+      // Línea clara de qué pista se va a priorizar y botón para invertir
+      const roleBar = document.createElement("div");
+      roleBar.className = "collision-priority-row";
+
+      const roleTxt = document.createElement("span");
+      roleTxt.className = "col-priority-label";
+      roleTxt.innerHTML = `Priorizar <b>${winner.name}</b> · ajustar <b>${loser.name}</b>:`;
+
+      const btnSwap = document.createElement("button");
+      btnSwap.type = "button";
+      btnSwap.className = "mini-btn col-swap-btn";
+      btnSwap.textContent = "⇄ Invertir";
+      btnSwap.title = `Cambiar prioridad: mantener ${loser.name} al frente y ajustar ${winner.name}`;
+      btnSwap.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._customWinners.set(pairKey, loser.id);
+        this._forceRenderUntil = performance.now() + 1000;
+        this.updateAnalysis(true);
+      });
+
+      roleBar.append(roleTxt, btnSwap);
+      card.appendChild(roleBar);
+
+      // Si ya se aplicaron cortes o se trabajó recién, mostrar registro claro
+      const worked = this._recentlyWorked.get(pairKey);
+      if ((Array.isArray(c.appliedCuts) && c.appliedCuts.length > 0) || worked) {
         const appliedEl = document.createElement("div");
         appliedEl.className = "col-applied-badge";
-        appliedEl.style.cssText = "font-size:10px;opacity:0.82;padding:2px 6px 0;color:var(--ok, #22c55e);";
-        const parts = c.appliedCuts.slice(0, 2).map((ac) =>
-          ac.isDuck
-            ? `⬇ ${ac.trackName} (${ac.hasSidechain ? "SC" : "Comp"} ×${ac.steps})`
-            : `✂ ${ac.trackName} ${ac.gainDb} dB @ ${formatFreq(ac.freqHz)}`
-        );
-        const reliefStr = c.reliefDb > 0 ? ` (−${c.reliefDb} dB alivio)` : "";
-        appliedEl.textContent = `${parts.join(" · ")}${reliefStr}`;
+        if (Array.isArray(c.appliedCuts) && c.appliedCuts.length > 0) {
+          const parts = c.appliedCuts.slice(0, 2).map((ac) =>
+            ac.isDuck
+              ? `⬇ ${ac.trackName} (${ac.hasSidechain ? "SC" : "Comp"} ×${ac.steps})`
+              : `✂ ${ac.trackName} ${ac.gainDb} dB @ ${formatFreq(ac.freqHz)}`
+          );
+          const reliefStr = c.reliefDb > 0 ? ` (−${c.reliefDb} dB alivio)` : "";
+          appliedEl.textContent = `✓ ${parts.join(" · ")}${reliefStr}`;
+        } else {
+          appliedEl.textContent = `✓ ${worked.summary}`;
+        }
         card.appendChild(appliedEl);
       }
 
-      const runAction = async (btn, winner, loser, strategy) => {
+      const runAction = async (btn, strategy) => {
         btn.blur();
         const prevTxt = btn.textContent;
         btn.disabled = true;
-        btn.textContent = "⏳...";
+        btn.textContent = "⏳ Aplicando...";
         this._forceRenderUntil = performance.now() + 1800;
         try {
           const res = await abletonService.carveCollision(winner, loser, c, strategy);
           if (res && !res.ok) this.showCarveFeedback(res);
-          // Forzar re-render local mientras entra el próximo análisis
           store.emit("request-mix-analysis");
         } finally {
           btn.textContent = prevTxt;
@@ -219,90 +303,85 @@ export class PsychoPanelUI {
         }
       };
 
+      // Botones con PREVIEW EXPLÍCITA de lo que hace cada uno
       const actions = document.createElement("div");
       actions.className = "collision-actions";
+      const plan = computeCarvePlan(winner, loser, c);
 
-      const makeCarveBtn = (winner, loser) => {
-        const b = document.createElement("button");
-        const isSug = winner.id === c.suggestedWinnerId;
-        const plan = computeCarvePlan(winner, loser, c);
-        b.className = "mini-btn carve-btn" + (isSug ? " suggested" : "");
-        b.disabled = Boolean(loser.locked);
-
-        if (loser.locked) {
-          b.title = `${loser.name} está bloqueada`;
-        } else if (loser.eq?.hasDevice) {
-          b.title = `Recorta ${plan.gainDb} dB @ ${formatFreq(plan.freqHz)} en ${loser.name} para abrir lugar a ${winner.name}`;
+      if (loser.locked) {
+        const lockedMsg = document.createElement("div");
+        lockedMsg.className = "col-locked-msg";
+        lockedMsg.textContent = `🔒 ${loser.name} está bloqueada (desbloqueala o tocá ⇄ Invertir)`;
+        actions.appendChild(lockedMsg);
+      } else {
+        // 1) Acción primaria (EQ o Nivel si <160Hz sin EQ)
+        if (loser.eq?.hasDevice) {
+          const eqBtn = document.createElement("button");
+          eqBtn.type = "button";
+          eqBtn.className = "mini-btn carve-btn suggested";
+          eqBtn.textContent = `✂ EQ ${plan.gainDb} dB @ ${formatFreq(plan.freqHz)}`;
+          eqBtn.title = `Inserta/ajusta un recorte Bell de ${plan.gainDb} dB en ${formatFreq(plan.freqHz)} sobre ${loser.name}`;
+          eqBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            runAction(eqBtn, "auto");
+          });
+          actions.appendChild(eqBtn);
         } else if (plan.freqHz < 160) {
-          b.title = loser.dynamics?.canDuck
-            ? `${loser.name} sin EQ (<160 Hz): aplica Compressor para dar lugar a ${winner.name}`
-            : `${loser.name} sin EQ (<160 Hz): atenúa -1.5 dB para cuidar graves mono`;
-        } else {
-          b.title = `${loser.name} sin EQ: separa en Pan para abrir lugar a ${winner.name}`;
+          const lowBtn = document.createElement("button");
+          lowBtn.type = "button";
+          lowBtn.className = "mini-btn carve-btn suggested";
+          lowBtn.textContent = loser.dynamics?.canDuck ? `⬇ Duck Comp -3 dB` : `⬇ Bajar -1.5 dB`;
+          lowBtn.title = `${loser.name} no tiene EQ: ajusta dinámica/nivel para cuidar graves mono`;
+          lowBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            runAction(lowBtn, "auto");
+          });
+          actions.appendChild(lowBtn);
         }
 
-        b.textContent = `✂ Priorizar ${winner.name}`;
-        b.addEventListener("click", (e) => {
-          e.stopPropagation();
-          runAction(b, winner, loser, "auto");
-        });
-        return b;
-      };
-
-      actions.append(makeCarveBtn(c.a, c.b), makeCarveBtn(c.b, c.a));
-      card.appendChild(actions);
-
-      // Acciones complementarias (Separar Pan / Duck Compressor) cuando aportan valor real
-      const sugWinner = c.suggestedWinnerId === c.a.id ? c.a : c.b;
-      const sugLoser = c.suggestedWinnerId === c.a.id ? c.b : c.a;
-      const panDist = Math.abs((c.a.pan ?? 0) - (c.b.pan ?? 0));
-      const canPanSep = c.avgHz >= 160 && panDist < 0.75 && !sugLoser.locked;
-      const canDuck = Boolean(sugLoser.dynamics?.canDuck) && !sugLoser.locked;
-
-      if (canPanSep || canDuck) {
-        const extraRow = document.createElement("div");
-        extraRow.className = "collision-actions";
-        extraRow.style.marginTop = "4px";
-
-        if (canPanSep) {
+        // 2) Acción explícita de Pan (con origen -> destino exacto)
+        const panPrev = previewNextPan(winner, loser);
+        if (c.avgHz >= 160 && panPrev.canMove) {
           const panBtn = document.createElement("button");
-          panBtn.className = "mini-btn carve-btn";
-          panBtn.textContent = `↔ Pan ${sugLoser.name}`;
-          panBtn.title = `Separa a ${sugLoser.name} en el panorama estéreo (BMLD) respecto a ${sugWinner.name}`;
+          panBtn.type = "button";
+          panBtn.className = "mini-btn carve-btn" + (!loser.eq?.hasDevice ? " suggested" : "");
+          panBtn.textContent = `↔ Pan ${formatPan(panPrev.prevPan)} → ${formatPan(panPrev.nextPan)}`;
+          panBtn.title = `Separa ${loser.name} en el panorama estéreo de ${formatPan(panPrev.prevPan)} a ${formatPan(panPrev.nextPan)} respecto a ${winner.name}`;
           panBtn.addEventListener("click", (e) => {
             e.stopPropagation();
-            runAction(panBtn, sugWinner, sugLoser, "pan");
+            runAction(panBtn, "pan");
           });
-          extraRow.appendChild(panBtn);
+          actions.appendChild(panBtn);
         }
 
-        if (canDuck) {
+        // 3) Acción explícita de Ducking (Compressor)
+        if (loser.dynamics?.canDuck && (loser.eq?.hasDevice || plan.freqHz >= 160)) {
           const duckBtn = document.createElement("button");
+          duckBtn.type = "button";
           duckBtn.className = "mini-btn carve-btn";
-          const scTag = sugLoser.dynamics?.hasSidechain ? "+SC" : "Comp";
-          duckBtn.textContent = `⬇ Duck ${sugLoser.name} (${scTag})`;
-          duckBtn.title = sugLoser.dynamics?.hasSidechain
-            ? `Baja Threshold del ${sugLoser.dynamics.adapterName} con Sidechain activo en ${sugLoser.name}`
-            : `Baja Threshold del ${sugLoser.dynamics.adapterName} en ${sugLoser.name} para controlar dinámica`;
+          const scTag = loser.dynamics?.hasSidechain ? "SC" : "Comp";
+          duckBtn.textContent = `⬇ ${scTag} -3 dB`;
+          duckBtn.title = loser.dynamics?.hasSidechain
+            ? `Baja Threshold del ${loser.dynamics.adapterName} con Sidechain en ${loser.name}`
+            : `Baja Threshold del ${loser.dynamics.adapterName} en ${loser.name} para controlar picos`;
           duckBtn.addEventListener("click", (e) => {
             e.stopPropagation();
-            runAction(duckBtn, sugWinner, sugLoser, "duck");
+            runAction(duckBtn, "duck");
           });
-          extraRow.appendChild(duckBtn);
+          actions.appendChild(duckBtn);
         }
-
-        card.appendChild(extraRow);
       }
 
+      card.appendChild(actions);
       this.collisionList.appendChild(card);
     });
 
-    // Aviso de compatibilidad mono si hay pistas < 150 Hz paneadas afuera del centro
     if (lowStereo.length > 0) {
       const card = document.createElement("div");
       card.className = "collision-card";
 
       const btn = document.createElement("button");
+      btn.type = "button";
       btn.className = "collision-item";
       btn.title = "Graves por debajo de 150 Hz fuera del centro pueden perder fuerza al sumar en mono. Clic para seleccionar.";
 

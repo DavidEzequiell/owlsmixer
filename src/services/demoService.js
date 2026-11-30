@@ -149,6 +149,9 @@ class DemoService {
         y: bp.y,
         mute: false,
         solo: false,
+        hasAudioOutput: true,
+        hasSessionClip: true,
+        isEmpty: false,
         hidden: false,
         locked: false,
         meter: 0,
@@ -202,14 +205,44 @@ class DemoService {
     });
 
     store.tracks = demoTracks;
+    store.reverbReturns = [
+      {
+        index: 0,
+        letter: "A",
+        name: "Room Reverb",
+        connected: true,
+        deviceName: "Reverb (Demo)",
+        adapterName: "Ableton Reverb · Demo",
+        decay: 0.42,
+        predelay: 0.18,
+        decayParam: createMockParam({ min: 0, max: 1 }),
+        predelayParam: createMockParam({ min: 0, max: 1 }),
+      },
+      {
+        index: 1,
+        letter: "B",
+        name: "Hall (Pro-R 2)",
+        connected: true,
+        deviceName: "FabFilter Pro-R 2 (Demo)",
+        adapterName: "FabFilter Pro-R 2 · Demo",
+        decay: 0.72,
+        predelay: 0.34,
+        decayParam: createMockParam({ min: 0, max: 1 }),
+        predelayParam: createMockParam({ min: 0, max: 1 }),
+      },
+    ];
+    store.selectedReverbIndex = 0;
     store.reverbInfo = {
       connected: true,
+      returnIndex: 0,
+      returnLetter: "A",
+      returnName: "Room Reverb",
       deviceName: "Reverb (Demo)",
-      adapterName: "Reverb · Sandbox",
-      decay: 0.48,
-      predelay: 0.24,
-      decayParam: createMockParam({ min: 0, max: 1 }),
-      predelayParam: createMockParam({ min: 0, max: 1 }),
+      adapterName: "Ableton Reverb · Demo",
+      decay: 0.42,
+      predelay: 0.18,
+      decayParam: store.reverbReturns[0].decayParam,
+      predelayParam: store.reverbReturns[0].predelayParam,
     };
     store.masterStats = {
       connected: true,
@@ -245,7 +278,10 @@ class DemoService {
   togglePlay() {
     this.setPlaying(!store.isPlaying);
   }
-
+  jumpToBeat(beat) {
+    store.currentSongBeat = Math.max(0, Number(beat) || 0);
+    store.emit("song-time", store.currentSongBeat);
+  }
   importCueLocators() {
     store.scenes = [];
     const sections = [

@@ -7,13 +7,18 @@ import {
 import { abletonService } from "../services/abletonService.js";
 import { getGibsonQuickEqForRole } from "../data/eqBands.js";
 
+const SIDEBAR_ORDER_KEY = "owls3d_sidebar_order_v1";
+
 export class SidebarUI {
   constructor({ onTrackVisualChanged, onOrbLabelChanged }) {
     this.onTrackVisualChanged = onTrackVisualChanged;
     this.onOrbLabelChanged = onOrbLabelChanged;
 
+    this.sidebarEl = document.getElementById("sidebar");
+
     // Return A Reverb
     this.revDeviceName = document.getElementById("reverb-device-name");
+    this.selReverbReturn = document.getElementById("sel-reverb-return");
     this.slRevDecay = document.getElementById("sl-rev-decay");
     this.valRevDecay = document.getElementById("val-rev-decay");
     this.slRevPre = document.getElementById("sl-rev-predelay");
@@ -44,7 +49,8 @@ export class SidebarUI {
     this.slSize = document.getElementById("sl-size");
     this.valSize = document.getElementById("val-size");
     this.btnToggleShape = document.getElementById("btn-toggle-shape");
-    this.btnToggleLock = document.getElementById("btn-toggle-lock");
+    this.btnQuickEq = document.getElementById("btn-quick-eq");
+    this.quickEqFeedback = document.getElementById("quick-eq-feedback");
     this.eqTipBox = document.getElementById("eq-tip-box");
 
     // Popover de color
@@ -72,16 +78,16 @@ export class SidebarUI {
     this.multiBase = [];
     this.multiBaseAvg = { pan: 0, vol: 0, sendA: 0 };
     this.draggedTrackId = null;
+    this.draggedBlockId = null;
     this.activeSingleSlider = null;
     this.singleSliderBefore = null;
     this._suppressNextScrollFocus = false;
-
-    this.btnQuickEq = document.getElementById("btn-quick-eq");
-    this.btnOpenEqWin = document.getElementById("btn-open-eq-win");
+    this._quickEqTimer = null;
 
     this.trackSearchQuery = "";
     this.trackFilterMode = "all"; // "all" | "eq" | "visible"
 
+    this.initSidebarBlockReordering();
     this.initCollapsibleSections();
     this.initReverbUI();
     this.initGroupsUI();
@@ -95,11 +101,11 @@ export class SidebarUI {
     store.on("session-restored", () => this.updateAutosaveBadge(true));
     store.on("session-cleared", () => {
       if (!this.autosaveBadge) return;
-      this.autosaveBadge.textContent = "💾 Limpiado";
+      this.autosaveBadge.textContent = "💾 Sin perfil";
       this.autosaveBadge.classList.remove("saved-ok");
       clearTimeout(this._autosaveBadgeTimer);
       this._autosaveBadgeTimer = setTimeout(() => {
-        if (this.autosaveBadge) this.autosaveBadge.textContent = "💾 Auto";
+        if (this.autosaveBadge) this.autosaveBadge.textContent = "💾 Perfil";
       }, 2200);
     });
   }
@@ -111,6 +117,85 @@ export class SidebarUI {
       .replace(/[\u0300-\u036f]/g, "");
   }
 
+  initSidebarBlockReordering() {
+    if (!this.sidebarEl) return;
+    const blocks = Array.from(this.sidebarEl.querySelectorAll(".sidebar-block[data-block]"));
+    if (blocks.length === 0) return;
+
+    // Restaurar orden guardado
+    try {
+      const savedOrder = JSON.parse(localStorage.getItem(SIDEBAR_ORDER_KEY) || "null");
+      if (Array.isArray(savedOrder)) {
+        savedOrder.forEach((id) => {
+          const el = this.sidebarEl.querySelector(`.sidebar-block[data-block="${id}"]`);
+          if (el) this.sidebarEl.appendChild(el);
+        });
+      }
+    } catch {}
+
+    const saveOrder = () => {
+      const ids = Array.from(this.sidebarEl.querySelectorAll(".sidebar-block[data-block]")).map(
+        (b) => b.dataset.block
+      );
+      try { localStorage.setItem(SIDEBAR_ORDER_KEY, JSON.stringify(ids)); } catch {}
+    };
+
+    const clearDropMarkers = () => {
+      this.sidebarEl.querySelectorAll(".sidebar-block").forEach((b) => {
+        b.classList.remove("block-drop-before", "block-drop-after", "block-dragging");
+      });
+    };
+
+    blocks.forEach((block) => {
+      const dragHandle = block.querySelector(".panel-title[draggable='true']");
+      if (!dragHandle) return;
+
+      dragHandle.addEventListener("dragstart", (e) => {
+        this.draggedTrackId = null;
+        this.draggedBlockId = block.dataset.block;
+        block.classList.add("block-dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", `block:${this.draggedBlockId}`);
+      });
+
+      dragHandle.addEventListener("dragend", () => {
+        this.draggedBlockId = null;
+        clearDropMarkers();
+      });
+
+      block.addEventListener("dragover", (e) => {
+        if (!this.draggedBlockId || this.draggedBlockId === block.dataset.block) return;
+        e.preventDefault();
+        const rect = block.getBoundingClientRect();
+        const isTop = e.clientY < rect.top + rect.height / 2;
+        block.classList.toggle("block-drop-before", isTop);
+        block.classList.toggle("block-drop-after", !isTop);
+      });
+
+      block.addEventListener("dragleave", (e) => {
+        if (!block.contains(e.relatedTarget)) {
+          block.classList.remove("block-drop-before", "block-drop-after");
+        }
+      });
+
+      block.addEventListener("drop", (e) => {
+        if (!this.draggedBlockId || this.draggedBlockId === block.dataset.block) return;
+        e.preventDefault();
+        const draggedEl = this.sidebarEl.querySelector(`.sidebar-block[data-block="${this.draggedBlockId}"]`);
+        if (!draggedEl) return;
+
+        const rect = block.getBoundingClientRect();
+        const insertBefore = e.clientY < rect.top + rect.height / 2;
+        clearDropMarkers();
+
+        if (insertBefore) this.sidebarEl.insertBefore(draggedEl, block);
+        else this.sidebarEl.insertBefore(draggedEl, block.nextSibling);
+
+        saveOrder();
+      });
+    });
+  }
+
   initTrackSearchUI() {
     if (!this.trackListEl?.parentNode) return;
 
@@ -119,8 +204,8 @@ export class SidebarUI {
       badge.type = "button";
       badge.id = "autosave-badge";
       badge.className = "autosave-badge";
-      badge.textContent = "💾 Auto";
-      badge.title = "Autoguardado por sesión activo (clic para guardar ahora · gestionar perfiles en ⚙ Opciones)";
+      badge.textContent = "💾 Perfil";
+      badge.title = "Autoguardado local de sesión activo · Clic para guardar ahora (gestionar en ⚙ Opciones)";
       badge.addEventListener("click", (e) => {
         e.stopPropagation();
         badge.blur();
@@ -215,17 +300,17 @@ export class SidebarUI {
     const dt = store.lastAutosaveAt ? new Date(store.lastAutosaveAt) : new Date();
     const hhmm = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const banksCount = Object.values(store.banks).filter(Boolean).length;
-    this.autosaveBadge.textContent = restored ? "💾 Restaurada" : "💾 Guardado";
+    this.autosaveBadge.textContent = restored ? "💾 Restaurado" : "💾 Guardado";
     this.autosaveBadge.title = restored
-      ? `Sesión restaurada (${hhmm}) · ${banksCount} banco(s) y ${store.virtualGroups.length} grupo(s) · Clic para guardar ahora`
+      ? `Perfil restaurado (${hhmm}) · ${banksCount} banco(s) y ${store.virtualGroups.length} grupo(s) · Clic para guardar ahora`
       : `Último autoguardado: ${hhmm} · ${banksCount} banco(s) · Clic para guardar ahora`;
     this.autosaveBadge.classList.add("saved-ok");
     clearTimeout(this._autosaveBadgeTimer);
     this._autosaveBadgeTimer = setTimeout(() => {
       if (!this.autosaveBadge) return;
-      this.autosaveBadge.textContent = "💾 Auto";
+      this.autosaveBadge.textContent = "💾 Perfil";
       this.autosaveBadge.classList.remove("saved-ok");
-    }, 2200);
+    }, 2400);
   }
 
   matchesTrackFilter(item, groupLabel = "") {
@@ -237,6 +322,14 @@ export class SidebarUI {
     const roleLabel = ROLES[item.role]?.label || item.role || "";
     const haystack = this._normalizeSearch(`${item.name} ${roleLabel} ${groupLabel}`);
     return haystack.includes(q);
+  }
+
+  _isTrackHiddenAsEmpty(item) {
+    if (!store.settings.hideEmptyTracks) return false;
+    if (!item.isGroup) return Boolean(item.isEmpty);
+    const children = store.tracks.filter((c) => c.groupId === item.id);
+    if (children.length === 0) return Boolean(item.isEmpty);
+    return children.every((c) => Boolean(c.isEmpty));
   }
 
   initCollapsibleSections() {
@@ -252,6 +345,10 @@ export class SidebarUI {
   }
 
   initReverbUI() {
+    this.selReverbReturn?.addEventListener("change", () => {
+      this.selReverbReturn.blur();
+      abletonService.selectReverbReturn(parseInt(this.selReverbReturn.value, 10) || 0);
+    });
     this.slRevDecay.addEventListener("input", () => abletonService.setReverbDecay(parseFloat(this.slRevDecay.value)));
     this.slRevDecay.addEventListener("change", () => abletonService.setReverbDecay(parseFloat(this.slRevDecay.value), true));
     this.slRevPre.addEventListener("input", () => abletonService.setReverbPredelay(parseFloat(this.slRevPre.value)));
@@ -264,6 +361,29 @@ export class SidebarUI {
   }
 
   updateReverbUI() {
+    if (this.selReverbReturn) {
+      const returns = store.reverbReturns || [];
+      this.selReverbReturn.innerHTML = "";
+      if (returns.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "0";
+        opt.textContent = "Return A (sin detectar)";
+        this.selReverbReturn.appendChild(opt);
+        this.selReverbReturn.disabled = true;
+      } else {
+        returns.forEach((ret) => {
+          const opt = document.createElement("option");
+          opt.value = String(ret.index);
+          opt.textContent = ret.connected
+            ? `Return ${ret.letter} · ${ret.name} (${ret.adapterName})`
+            : `Return ${ret.letter} · ${ret.name} (sin reverb)`;
+          if (ret.index === store.selectedReverbIndex) opt.selected = true;
+          this.selReverbReturn.appendChild(opt);
+        });
+        this.selReverbReturn.disabled = false;
+      }
+    }
+
     const r = store.reverbInfo;
     this.revDeviceName.textContent = r.connected ? r.adapterName : r.deviceName;
     this.slRevDecay.disabled = !r.decayParam;
@@ -277,14 +397,16 @@ export class SidebarUI {
 
   initGroupsUI() {
     this.btnClearSel.addEventListener("click", () => store.setSelection([]));
+    this.chkShowBuses.checked = Boolean(store.showBuses);
     this.chkShowBuses.addEventListener("change", () => {
       store.showBuses = this.chkShowBuses.checked;
       this.onTrackVisualChanged();
+      this.renderTrackList();
     });
 
     this.btnNewVGroup.addEventListener("click", () => {
       this.btnNewVGroup.blur();
-      const name = prompt("Nombre del grupo virtual (ej. Guitarras, Voces):");
+      const name = prompt("Nombre del grupo virtual en el front (mantiene las pistas en su Bus real de Ableton):");
       if (!name || !name.trim()) return;
       const before = store.captureSnapshot();
       const vg = store.createVirtualGroup(name);
@@ -298,9 +420,9 @@ export class SidebarUI {
   renderGroupsBar() {
     this.groupsBar.innerHTML = "";
 
-    const buses = store.tracks.filter((t) => t.isGroup);
+    const buses = store.tracks.filter((t) => t.isGroup && !this._isTrackHiddenAsEmpty(t));
     buses.forEach((bus) => {
-      const children = store.tracks.filter((t) => t.groupId === bus.id);
+      const children = store.tracks.filter((t) => t.groupId === bus.id && !this._isTrackHiddenAsEmpty(t));
       if (children.length === 0) return;
       const ids = children.map((c) => c.id);
       const btn = document.createElement("button");
@@ -312,7 +434,7 @@ export class SidebarUI {
     });
 
     store.virtualGroups.forEach((vg) => {
-      const children = store.tracks.filter((t) => t.vGroupId === vg.id);
+      const children = store.tracks.filter((t) => t.vGroupId === vg.id && !this._isTrackHiddenAsEmpty(t));
       const ids = children.map((c) => c.id);
       const btn = document.createElement("button");
       btn.className = "group-chip";
@@ -320,7 +442,11 @@ export class SidebarUI {
       btn.innerHTML = `<span class="track-swatch" style="background:${vg.color}"></span>◈ ${vg.name} (${children.length})`;
       btn.addEventListener("click", () => { btn.blur(); if (ids.length) store.setSelection(ids); });
 
-      btn.addEventListener("dragover", (e) => { e.preventDefault(); btn.classList.add("drop-over"); });
+      btn.addEventListener("dragover", (e) => {
+        if (!this.draggedTrackId) return;
+        e.preventDefault();
+        btn.classList.add("drop-over");
+      });
       btn.addEventListener("dragleave", () => btn.classList.remove("drop-over"));
       btn.addEventListener("drop", (e) => {
         e.preventDefault();
@@ -330,7 +456,9 @@ export class SidebarUI {
       this.groupsBar.appendChild(btn);
     });
 
-    const nonBusIds = store.tracks.filter((t) => !t.isGroup && !t.locked && !t.hidden).map((t) => t.id);
+    const nonBusIds = store.tracks
+      .filter((t) => !t.isGroup && !t.locked && !t.hidden && !this._isTrackHiddenAsEmpty(t))
+      .map((t) => t.id);
     if (nonBusIds.length > 1) {
       const btnAll = document.createElement("button");
       btnAll.className = "group-chip";
@@ -344,6 +472,19 @@ export class SidebarUI {
       this.groupsBar.innerHTML = `<span style="font-size:11px; color:var(--text-muted)">Creá "+ Grupo" y arrastrá pistas adentro, o usá Ctrl+G en Ableton.</span>`;
     }
     this.syncSelectionHighlights();
+  }
+
+  _formatQuickEqSummary(item, presetBands) {
+    const roleLabel = ROLES[item.role]?.label || item.role;
+    const parts = (presetBands || [])
+      .filter((b) => b && b.on !== false)
+      .slice(0, 4)
+      .map((b) => {
+        if (b.type === 0 || b.type === 1) return `HPF ${formatFreq(b.freqHz)}`;
+        const sign = b.gainDb > 0 ? "+" : "";
+        return `${sign}${b.gainDb.toFixed(1)}dB @ ${formatFreq(b.freqHz)}`;
+      });
+    return `✓ Quick EQ (${roleLabel}): ${parts.join(" · ") || "curva aplicada"}`;
   }
 
   initInspectorUI() {
@@ -437,25 +578,36 @@ export class SidebarUI {
       this.updateInspector();
     });
 
-    this.btnToggleLock.addEventListener("click", () => {
-      this.btnToggleLock.blur();
-      const sel = store.getSelectedTracks();
-      if (sel.length !== 1) return;
-      this.toggleLock(sel[0]);
-    });
-
     this.btnQuickEq.addEventListener("click", async () => {
       this.btnQuickEq.blur();
       const sel = store.getSelectedTracks();
       if (sel.length !== 1 || sel[0].locked || !sel[0].eq?.hasDevice) return;
-      const presetBands = getGibsonQuickEqForRole(sel[0].role);
-      await abletonService.applyEqPreset(sel[0], presetBands, true);
-      this.updateInspector();
-    });
+      const item = sel[0];
+      const presetBands = getGibsonQuickEqForRole(item.role);
 
-    this.btnOpenEqWin.addEventListener("click", () => {
-      this.btnOpenEqWin.blur();
-      store.setViewMode(store.viewMode === "eq" ? "mix" : "eq");
+      this.btnQuickEq.disabled = true;
+      this.btnQuickEq.textContent = "⏳ Aplicando EQ...";
+      try {
+        const ok = await abletonService.applyEqPreset(item, presetBands, true);
+        if (ok) {
+          item._lastCarve = { at: performance.now(), strategy: "quick_eq" };
+          this.onTrackVisualChanged(item);
+          this.btnQuickEq.textContent = "✓ EQ Aplicada";
+          this.btnQuickEq.classList.add("applied-flash");
+          if (this.quickEqFeedback) {
+            this.quickEqFeedback.textContent = this._formatQuickEqSummary(item, presetBands);
+            this.quickEqFeedback.classList.remove("hidden");
+          }
+          clearTimeout(this._quickEqTimer);
+          this._quickEqTimer = setTimeout(() => {
+            this.btnQuickEq.classList.remove("applied-flash");
+            this.updateInspector();
+            this.quickEqFeedback?.classList.add("hidden");
+          }, 4200);
+        }
+      } finally {
+        this.btnQuickEq.disabled = item.locked || !item.eq?.hasDevice;
+      }
     });
 
     // Sliders de Conjunto
@@ -613,7 +765,6 @@ export class SidebarUI {
   }
 
   initColorPickerUI() {
-    // Asegura que el popover viva directo en <body> (nunca atrapado dentro de un modal .hidden)
     if (this.colorPopover && this.colorPopover.parentElement !== document.body) {
       document.body.appendChild(this.colorPopover);
     }
@@ -658,6 +809,7 @@ export class SidebarUI {
       }
     });
   }
+
   openColorPopover(item, clientX, clientY) {
     if (!this.colorPopover || !item) return;
 
@@ -698,11 +850,13 @@ export class SidebarUI {
 
     if (sel.length === 0) {
       this.btnQuickEq.textContent = "⚡ Quick EQ Gibson";
+      this.btnQuickEq.classList.remove("applied-flash");
+      this.quickEqFeedback?.classList.add("hidden");
       this.inspSingle.classList.remove("hidden");
       this.inspMulti.classList.add("hidden");
       [
         this.slPan, this.slVol, this.slSend, this.slY, this.slSize,
-        this.btnToggleShape, this.btnToggleLock, this.btnQuickEq, this.btnOpenEqWin,
+        this.btnToggleShape, this.btnQuickEq,
       ].forEach((c) => (c.disabled = true));
       this.inspName.textContent = "Seleccioná una esfera";
       this.inspRoleBadge.textContent = "";
@@ -735,10 +889,10 @@ export class SidebarUI {
       this.slSize.title = autoOn ? "Controlado por Auto-Size (desactivalo en Opciones para ajustar manual)" : "";
       this.slSend.disabled = item.locked || !item._ableton.sendAParam;
       this.btnToggleShape.disabled = false;
-      this.btnToggleLock.disabled = false;
       this.btnQuickEq.disabled = item.locked || !hasEq;
-      this.btnQuickEq.textContent = hasEq ? "⚡ Quick EQ Gibson" : "⚡ Sin EQ Eight";
-      this.btnOpenEqWin.disabled = !hasEq;
+      if (!this.btnQuickEq.classList.contains("applied-flash")) {
+        this.btnQuickEq.textContent = hasEq ? "⚡ Quick EQ Gibson" : "⚡ Sin EQ Eight";
+      }
 
       this.inspName.textContent = (item.locked ? "🔒 " : "") + (item.isGroup ? `📁 ${item.name}` : item.name);
       this.inspRoleBadge.textContent = roleCfg.label;
@@ -761,8 +915,6 @@ export class SidebarUI {
       this.valSize.textContent = autoOn ? `Auto ${shownScale.toFixed(2)}x` : `${sc.toFixed(2)}x`;
 
       this.btnToggleShape.textContent = item.shape === "oblong" ? "Forma: Elipsoide" : "Forma: Esfera";
-      this.btnToggleLock.textContent = item.locked ? "🔒 Bloqueada" : "🔓 Libre";
-      this.btnToggleLock.classList.toggle("active-toggle", item.locked);
 
       if (store.settings.showEqTips && roleCfg.eqTip) {
         this.eqTipBox.textContent = "💡 " + roleCfg.eqTip;
@@ -773,6 +925,7 @@ export class SidebarUI {
       return;
     }
 
+    this.quickEqFeedback?.classList.add("hidden");
     this.inspSingle.classList.add("hidden");
     this.inspMulti.classList.remove("hidden");
     this.inspName.textContent = "Conjunto activo";
@@ -866,7 +1019,81 @@ export class SidebarUI {
     return sw;
   }
 
-  buildTrackRow(item, isChild = false) {
+  buildBusHeaderRow(bus, visibleCount, isCollapsed) {
+    const header = document.createElement("div");
+    header.className =
+      "group-header group-bus-header" +
+      (store.selectedIds.has(bus.id) ? " selected" : "") +
+      (bus.locked ? " is-locked" : "");
+    header.dataset.id = bus.id;
+
+    const arrow = document.createElement("span");
+    arrow.className = "collapse-arrow";
+    arrow.textContent = isCollapsed ? "▶" : "▼";
+
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.className = "track-chk";
+    chk.checked = store.selectedIds.has(bus.id);
+    chk.title = "Seleccionar el Bus (canal maestro del grupo)";
+    chk.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this._suppressNextScrollFocus = true;
+      store.toggleInSelection(bus.id);
+    });
+
+    const sw = this._makeClickableSwatch(bus);
+
+    const title = document.createElement("span");
+    title.className = "track-name";
+    title.textContent = `📁 ${bus.name} (${visibleCount})`;
+    title.title = "Clic para plegar/desplegar · Doble clic para renombrar Bus en Ableton";
+    title.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      this.startInlineRename(bus, title);
+    });
+
+    const dynBadge = document.createElement("span");
+    dynBadge.className = "dyn-badge" + (bus.dynamics?.hasDevice ? "" : " hidden");
+    dynBadge.textContent = "CMP";
+    dynBadge.title = bus.dynamics?.deviceName || "";
+
+    const eqBadge = document.createElement("span");
+    eqBadge.className = "eq-badge" + (bus.eq?.hasDevice ? "" : " hidden");
+    eqBadge.textContent = bus.eq?.adapterName === "EQ Three" ? "EQ3" : "EQ";
+
+    const btnLock = document.createElement("button");
+    btnLock.className = "icon-btn" + (bus.locked ? " locked" : "");
+    btnLock.textContent = bus.locked ? "🔒" : "🔓";
+    btnLock.title = bus.locked ? "Desbloquear Bus" : "Bloquear Bus";
+    btnLock.addEventListener("click", (e) => { e.stopPropagation(); this.toggleLock(bus); });
+
+    const btnM = document.createElement("button");
+    btnM.className = "icon-btn btn-mute" + (bus.mute ? " muted" : "");
+    btnM.textContent = "M";
+    btnM.addEventListener("click", (e) => { e.stopPropagation(); abletonService.setMute(bus, !bus.mute, true); });
+
+    const btnS = document.createElement("button");
+    btnS.className = "icon-btn btn-solo" + (bus.solo ? " soloed" : "");
+    btnS.textContent = "S";
+    btnS.addEventListener("click", (e) => { e.stopPropagation(); abletonService.setSolo(bus, !bus.solo, true); });
+
+    header.append(arrow, chk, sw, title, eqBadge, dynBadge, btnLock, btnM, btnS);
+
+    if (store.showBuses) {
+      const btnEye = document.createElement("button");
+      btnEye.className = "icon-btn" + (bus.hidden ? " hidden-on" : "");
+      btnEye.textContent = bus.hidden ? "⊘" : "👁";
+      btnEye.title = bus.hidden ? "Mostrar esfera del Bus en 3D" : "Ocultar esfera del Bus en 3D";
+      btnEye.addEventListener("click", (e) => { e.stopPropagation(); this.toggleHide(bus); });
+      header.insertBefore(btnEye, btnLock);
+    }
+
+    header.addEventListener("click", () => store.toggleCollapseGroup(bus.id));
+    return header;
+  }
+
+  buildTrackRow(item, isChild = false, { inVirtualGroupId = null } = {}) {
     const div = document.createElement("div");
     div.className =
       "track-item" +
@@ -882,6 +1109,7 @@ export class SidebarUI {
           e.preventDefault();
           return;
         }
+        this.draggedBlockId = null;
         this.draggedTrackId = item.id;
         div.classList.add("dragging");
         e.dataTransfer.effectAllowed = "move";
@@ -976,52 +1204,57 @@ export class SidebarUI {
     });
 
     div.append(chk, sw, nm, eqBadge, dynBadge, btnEye, btnLock, btnM, btnS, sel);
+
+    // Si está dentro de un grupo virtual del front, permite quitarlo del grupo virtual sin tocar Ableton
+    if (inVirtualGroupId) {
+      const btnUnassign = document.createElement("button");
+      btnUnassign.className = "icon-btn";
+      btnUnassign.textContent = "−";
+      btnUnassign.title = "Quitar de este grupo virtual (sigue en su Bus de Ableton)";
+      btnUnassign.addEventListener("click", (e) => {
+        e.stopPropagation();
+        store.assignTrackToVirtualGroup(item.id, null);
+      });
+      div.appendChild(btnUnassign);
+    }
+
     return div;
   }
 
   renderTrackList() {
     this.trackListEl.innerHTML = "";
     const isFiltering = Boolean(this.trackSearchQuery || this.trackFilterMode !== "all");
-    const renderedIds = new Set();
+    const renderedInMainTree = new Set();
+    let hiddenEmptyCount = 0;
+    let totalVisiblePool = 0;
+
+    for (const t of store.tracks) {
+      if (this._isTrackHiddenAsEmpty(t)) hiddenEmptyCount++;
+      else totalVisiblePool++;
+    }
+
     let matchedCount = 0;
 
-    const abletonBuses = store.tracks.filter((t) => t.isGroup);
+    // 1. Buses reales de Ableton (unificados con su cabecera, manteniendo hijos aunque estén en un grupo virtual)
+    const abletonBuses = store.tracks.filter((t) => t.isGroup && !this._isTrackHiddenAsEmpty(t));
     abletonBuses.forEach((bus) => {
-      const children = store.tracks.filter((t) => t.groupId === bus.id && !t.vGroupId);
+      const allBusChildren = store.tracks.filter((t) => t.groupId === bus.id && !this._isTrackHiddenAsEmpty(t));
       const busMatches = this.matchesTrackFilter(bus, bus.name);
       const visibleChildren = isFiltering
-        ? children.filter((c) => this.matchesTrackFilter(c, bus.name))
-        : children;
+        ? allBusChildren.filter((c) => this.matchesTrackFilter(c, bus.name))
+        : allBusChildren;
 
-      renderedIds.add(bus.id);
-      children.forEach((c) => renderedIds.add(c.id));
+      renderedInMainTree.add(bus.id);
+      allBusChildren.forEach((c) => renderedInMainTree.add(c.id));
 
       if (isFiltering && !busMatches && visibleChildren.length === 0) return;
 
       const isCollapsed = isFiltering ? false : store.collapsedGroups.has(bus.id);
-
-      const header = document.createElement("div");
-      header.className = "group-header";
-
-      const arrow = document.createElement("span");
-      arrow.className = "collapse-arrow";
-      arrow.textContent = isCollapsed ? "▶" : "▼";
-
-      const sw = this._makeClickableSwatch(bus);
-
-      const title = document.createElement("span");
-      title.style.flex = "1";
-      title.textContent = `📁 ${bus.name} (${visibleChildren.length})`;
-
-      header.append(arrow, sw, title);
-      header.addEventListener("click", () => store.toggleCollapseGroup(bus.id));
+      const header = this.buildBusHeaderRow(bus, visibleChildren.length, isCollapsed);
       this.trackListEl.appendChild(header);
+      matchedCount++;
 
       if (!isCollapsed) {
-        if (!isFiltering || busMatches) {
-          this.trackListEl.appendChild(this.buildTrackRow(bus, true));
-          matchedCount++;
-        }
         visibleChildren.forEach((c) => {
           this.trackListEl.appendChild(this.buildTrackRow(c, true));
           matchedCount++;
@@ -1029,13 +1262,17 @@ export class SidebarUI {
       }
     });
 
+    // 2. Grupos virtuales del front (NO destructivos: la pista sigue figurando también en su Bus real de Ableton)
     store.virtualGroups.forEach((vg) => {
-      const children = store.tracks.filter((t) => t.vGroupId === vg.id);
+      const children = store.tracks.filter((t) => t.vGroupId === vg.id && !this._isTrackHiddenAsEmpty(t));
       const visibleChildren = isFiltering
         ? children.filter((c) => this.matchesTrackFilter(c, vg.name))
         : children;
 
-      children.forEach((c) => renderedIds.add(c.id));
+      // Solo marcamos como renderizado en el árbol principal si NO pertenece a un Bus real de Ableton
+      children.forEach((c) => {
+        if (!c.groupId) renderedInMainTree.add(c.id);
+      });
 
       if (isFiltering && visibleChildren.length === 0) return;
 
@@ -1059,7 +1296,7 @@ export class SidebarUI {
       const btnDel = document.createElement("button");
       btnDel.className = "icon-btn";
       btnDel.textContent = "×";
-      btnDel.title = "Disolver grupo virtual";
+      btnDel.title = "Disolver grupo virtual (no toca Ableton)";
       btnDel.addEventListener("click", (e) => {
         e.stopPropagation();
         store.pushHistory(store.captureSnapshot());
@@ -1071,7 +1308,11 @@ export class SidebarUI {
 
       header.append(arrow, sw, title, btnDel);
       header.addEventListener("click", () => store.toggleCollapseGroup(vg.id));
-      header.addEventListener("dragover", (e) => { e.preventDefault(); header.classList.add("drop-over"); });
+      header.addEventListener("dragover", (e) => {
+        if (!this.draggedTrackId) return;
+        e.preventDefault();
+        header.classList.add("drop-over");
+      });
       header.addEventListener("dragleave", () => header.classList.remove("drop-over"));
       header.addEventListener("drop", (e) => {
         e.preventDefault();
@@ -1082,13 +1323,15 @@ export class SidebarUI {
 
       if (!isCollapsed) {
         visibleChildren.forEach((c) => {
-          this.trackListEl.appendChild(this.buildTrackRow(c, true));
-          matchedCount++;
+          this.trackListEl.appendChild(this.buildTrackRow(c, true, { inVirtualGroupId: vg.id }));
         });
       }
     });
 
-    const standaloneAll = store.tracks.filter((t) => !renderedIds.has(t.id));
+    // 3. Pistas sueltas (no pertenecen a ningún Bus de Ableton ni a un grupo virtual)
+    const standaloneAll = store.tracks.filter(
+      (t) => !renderedInMainTree.has(t.id) && !this._isTrackHiddenAsEmpty(t)
+    );
     const standalone = isFiltering
       ? standaloneAll.filter((t) => this.matchesTrackFilter(t, ""))
       : standaloneAll;
@@ -1097,8 +1340,12 @@ export class SidebarUI {
       const ungrpHeader = document.createElement("div");
       ungrpHeader.className = "group-header";
       ungrpHeader.style.opacity = "0.75";
-      ungrpHeader.innerHTML = `<span style="flex:1">Sin agrupar (${standalone.length}) — soltá acá para desagrupar</span>`;
-      ungrpHeader.addEventListener("dragover", (e) => { e.preventDefault(); ungrpHeader.classList.add("drop-over"); });
+      ungrpHeader.innerHTML = `<span style="flex:1">Sin grupo virtual (${standalone.length}) — soltá acá para quitar del grupo del front</span>`;
+      ungrpHeader.addEventListener("dragover", (e) => {
+        if (!this.draggedTrackId) return;
+        e.preventDefault();
+        ungrpHeader.classList.add("drop-over");
+      });
       ungrpHeader.addEventListener("dragleave", () => ungrpHeader.classList.remove("drop-over"));
       ungrpHeader.addEventListener("drop", (e) => {
         e.preventDefault();
@@ -1127,9 +1374,25 @@ export class SidebarUI {
       this.trackListEl.appendChild(empty);
     }
 
+    if (hiddenEmptyCount > 0) {
+      const notice = document.createElement("div");
+      notice.className = "empty-tracks-notice";
+      notice.innerHTML = `<span>${hiddenEmptyCount} pista(s) vacía(s) oculta(s)</span>`;
+      const showBtn = document.createElement("button");
+      showBtn.type = "button";
+      showBtn.className = "mini-btn";
+      showBtn.textContent = "Mostrar";
+      showBtn.title = "Mostrar pistas vacías (podés volver a ocultarlas en ⚙ Opciones)";
+      showBtn.addEventListener("click", () => {
+        store.updateSettings({ hideEmptyTracks: false });
+      });
+      notice.appendChild(showBtn);
+      this.trackListEl.appendChild(notice);
+    }
+
     this.trackCountEl.textContent = isFiltering
-      ? `${matchedCount}/${store.tracks.length} pistas`
-      : `${store.tracks.length} pistas`;
+      ? `${matchedCount}/${totalVisiblePool} pistas`
+      : `${totalVisiblePool} pistas`;
     this.syncSelectionHighlights();
   }
 
@@ -1153,7 +1416,7 @@ export class SidebarUI {
     }
 
     let firstSelectedEl = null;
-    document.querySelectorAll(".track-item").forEach((el) => {
+    document.querySelectorAll(".track-item, .group-bus-header").forEach((el) => {
       const isSel = store.selectedIds.has(el.dataset.id);
       el.classList.toggle("selected", isSel);
       if (isSel && !firstSelectedEl) firstSelectedEl = el;
@@ -1173,7 +1436,7 @@ export class SidebarUI {
   }
 
   syncMuteSoloBadges() {
-    document.querySelectorAll(".track-item").forEach((el) => {
+    document.querySelectorAll(".track-item, .group-bus-header").forEach((el) => {
       const item = store.getTrackById(el.dataset.id);
       if (!item) return;
       el.querySelector(".btn-mute")?.classList.toggle("muted", item.mute);
@@ -1184,9 +1447,12 @@ export class SidebarUI {
   initScenesUI() {
     this.valSongBar = document.getElementById("val-song-bar");
     this.btnScenesAuto = document.getElementById("btn-scenes-auto");
+    this.btnScenesSync = document.getElementById("btn-scenes-sync");
     this.btnAddScene = document.getElementById("btn-add-scene");
     this.btnImportCues = document.getElementById("btn-import-cues");
+    this.miniTimelineEl = document.getElementById("scenes-mini-timeline");
     this.scenesListEl = document.getElementById("scenes-list");
+    this._timelineMaxBar = 32;
 
     this.btnScenesAuto.addEventListener("click", () => {
       this.btnScenesAuto.blur();
@@ -1195,12 +1461,18 @@ export class SidebarUI {
       store.emit("scenes-changed");
     });
 
-    this.btnAddScene.addEventListener("click", () => {
+    this.btnScenesSync?.addEventListener("click", async () => {
+      this.btnScenesSync.blur();
+      await abletonService.setSyncLocators(!store.syncLocators);
+    });
+
+    this.btnAddScene.addEventListener("click", async () => {
       this.btnAddScene.blur();
       const bank = store.activeBank || "A";
       const bar = Math.floor((store.currentSongBeat || 0) / 4) + 1;
       const defLabel = store.scenes.length === 0 ? "Verso" : store.scenes.length === 1 ? "Estribillo" : `Compás ${bar}`;
-      store.addSceneRule(store.currentSongBeat || 0, bank, defLabel);
+      const rule = store.addSceneRule(store.currentSongBeat || 0, bank, defLabel);
+      if (store.syncLocators) await abletonService.syncSceneAddToLive(rule);
     });
 
     this.btnImportCues.addEventListener("click", async () => {
@@ -1209,13 +1481,152 @@ export class SidebarUI {
       if (count === 0) alert("No se encontraron Locators/Cue Points en el proyecto de Ableton.");
     });
 
+    this.miniTimelineEl?.addEventListener("click", (e) => {
+      const rect = this.miniTimelineEl.getBoundingClientRect();
+      if (rect.width < 10) return;
+      const pct = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+      const targetBar = Math.max(1, Math.round(1 + pct * (this._timelineMaxBar - 1)));
+      abletonService.jumpToBeat((targetBar - 1) * 4);
+    });
+
     this.syncScenesUI();
   }
 
   updateSongBar(beats) {
-    if (!this.valSongBar) return;
-    const bar = Math.floor((Number(beats) || 0) / 4) + 1;
-    this.valSongBar.textContent = `Compás ${bar}`;
+    const curBeat = Number(beats) || 0;
+    const bar = Math.floor(curBeat / 4) + 1;
+    if (this.valSongBar) this.valSongBar.textContent = `Compás ${bar}`;
+
+    const head = this.miniTimelineEl?.querySelector(".timeline-playhead");
+    if (head && this._timelineMaxBar > 1) {
+      const barPos = curBeat / 4 + 1;
+      const pct = clamp(((barPos - 1) / (this._timelineMaxBar - 1)) * 100, 0, 100);
+      head.style.left = `${pct.toFixed(2)}%`;
+    }
+  }
+
+  _renderMiniTimeline(scenes) {
+    if (!this.miniTimelineEl) return;
+    const curBar = Math.floor((store.currentSongBeat || 0) / 4) + 1;
+    const maxSceneBar = scenes.reduce((acc, s) => Math.max(acc, s.bar || 1), 1);
+    const maxBar = Math.max(32, maxSceneBar + 8, curBar + 4);
+    this._timelineMaxBar = maxBar;
+
+    this.miniTimelineEl.innerHTML = "";
+
+    // Bloques coloreados por banco A-D
+    const bankColors = {
+      A: "rgba(59, 130, 246, 0.28)",
+      B: "rgba(34, 197, 94, 0.28)",
+      C: "rgba(245, 158, 11, 0.28)",
+      D: "rgba(168, 85, 247, 0.28)",
+    };
+
+    for (let i = 0; i < scenes.length; i++) {
+      const cur = scenes[i];
+      const nextBar = i + 1 < scenes.length ? scenes[i + 1].bar : maxBar;
+      const leftPct = clamp(((cur.bar - 1) / (maxBar - 1)) * 100, 0, 100);
+      const rightPct = clamp(((nextBar - 1) / (maxBar - 1)) * 100, leftPct, 100);
+      const seg = document.createElement("div");
+      seg.className = "timeline-segment";
+      seg.style.left = `${leftPct}%`;
+      seg.style.width = `${Math.max(1.5, rightPct - leftPct)}%`;
+      seg.style.background = bankColors[cur.bank] || bankColors.A;
+      seg.title = `${cur.label} (C.${cur.bar} → Banco ${cur.bank})`;
+      this.miniTimelineEl.appendChild(seg);
+    }
+
+    // Marcadores de Locators
+    scenes.forEach((r) => {
+      const leftPct = clamp(((r.bar - 1) / (maxBar - 1)) * 100, 0, 98);
+      const pin = document.createElement("div");
+      pin.className = "timeline-marker";
+      pin.style.left = `${leftPct}%`;
+      pin.title = `${r.label} (C.${r.bar} · Banco ${r.bank}) — Clic para ir al compás`;
+      pin.innerHTML = `<span class="timeline-pin-lbl">${r.bank}·${r.bar}</span>`;
+      pin.addEventListener("click", (e) => {
+        e.stopPropagation();
+        abletonService.jumpToBeat(r.beat);
+      });
+      this.miniTimelineEl.appendChild(pin);
+    });
+
+    // Cabezal en vivo
+    const barPos = (store.currentSongBeat || 0) / 4 + 1;
+    const headPct = clamp(((barPos - 1) / (maxBar - 1)) * 100, 0, 100);
+    const head = document.createElement("div");
+    head.className = "timeline-playhead";
+    head.style.left = `${headPct.toFixed(2)}%`;
+    this.miniTimelineEl.appendChild(head);
+  }
+
+  _bindEditableSceneBar(barTag, rule) {
+    barTag.title = "Clic para escribir compás · Arrastrá arriba/abajo para cambiar de a 1";
+    barTag.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const startY = e.clientY;
+      const startBar = rule.bar || 1;
+      let nextBar = startBar;
+      let dragged = false;
+
+      const onMove = (ev) => {
+        const dy = startY - ev.clientY;
+        if (Math.abs(dy) >= 5) dragged = true;
+        if (!dragged) return;
+        nextBar = Math.max(1, startBar + Math.round(dy / 10));
+        barTag.textContent = `C.${nextBar}`;
+      };
+
+      const onUp = async () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+
+        if (dragged) {
+          if (nextBar !== rule.bar) {
+            const oldBeat = rule.beat;
+            store.updateSceneRule(rule.id, { beat: (nextBar - 1) * 4 });
+            if (store.syncLocators) await abletonService.syncSceneMoveToLive(oldBeat, rule);
+          }
+          return;
+        }
+
+        // Clic simple -> input numérico inline
+        const inp = document.createElement("input");
+        inp.type = "number";
+        inp.min = "1";
+        inp.className = "scene-bar-input";
+        inp.value = String(rule.bar || 1);
+        barTag.replaceWith(inp);
+        inp.focus();
+        inp.select();
+
+        let done = false;
+        const commit = async () => {
+          if (done) return;
+          done = true;
+          const typed = Math.max(1, Math.round(Number(inp.value) || rule.bar || 1));
+          if (typed !== rule.bar) {
+            const oldBeat = rule.beat;
+            store.updateSceneRule(rule.id, { beat: (typed - 1) * 4 });
+            if (store.syncLocators) await abletonService.syncSceneMoveToLive(oldBeat, rule);
+          } else {
+            this.syncScenesUI();
+          }
+        };
+        inp.addEventListener("keydown", (ev) => {
+          ev.stopPropagation();
+          if (ev.key === "Enter") commit();
+          if (ev.key === "Escape") { done = true; this.syncScenesUI(); }
+        });
+        inp.addEventListener("blur", commit);
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
   }
 
   syncScenesUI() {
@@ -1223,10 +1634,17 @@ export class SidebarUI {
     this.btnScenesAuto.textContent = store.scenesAutoEnabled ? "Auto: ON" : "Auto: OFF";
     this.btnScenesAuto.classList.toggle("active-toggle", store.scenesAutoEnabled);
 
+    if (this.btnScenesSync) {
+      this.btnScenesSync.textContent = store.syncLocators ? "🔗 Sync: ON" : "🔗 Sync: OFF";
+      this.btnScenesSync.classList.toggle("active-toggle", store.syncLocators);
+    }
+
     const scenes = store.scenes || [];
+    this._renderMiniTimeline(scenes);
+
     this.scenesListEl.innerHTML = "";
     if (scenes.length === 0) {
-      this.scenesListEl.innerHTML = `<div class="muted-note" style="margin:2px 0 0;">Guardá Verso en <b>A</b> y Estribillo en <b>B</b>, y tocá "+ Escena" mientras suena el tema.</div>`;
+      this.scenesListEl.innerHTML = `<div class="muted-note" style="margin:2px 0 0;">Guardá Verso en <b>A</b> y Estribillo en <b>B</b>, y tocá "+ Escena aquí" mientras suena el tema.</div>`;
       return;
     }
 
@@ -1235,14 +1653,18 @@ export class SidebarUI {
       row.className = "scene-row";
 
       const barTag = document.createElement("span");
-      barTag.className = "scene-bar";
+      barTag.className = "scene-bar editable";
       barTag.textContent = `C.${r.bar}`;
+      this._bindEditableSceneBar(barTag, r);
 
       const inp = document.createElement("input");
       inp.type = "text";
       inp.className = "scene-name";
       inp.value = r.label;
-      inp.addEventListener("change", () => store.updateSceneRule(r.id, { label: inp.value }));
+      inp.addEventListener("change", async () => {
+        store.updateSceneRule(r.id, { label: inp.value });
+        if (store.syncLocators) await abletonService.syncSceneRenameToLive(r);
+      });
 
       const sel = document.createElement("select");
       sel.className = "scene-bank";
@@ -1258,7 +1680,11 @@ export class SidebarUI {
       const del = document.createElement("button");
       del.className = "icon-btn";
       del.textContent = "×";
-      del.addEventListener("click", () => store.removeSceneRule(r.id));
+      del.addEventListener("click", async () => {
+        const deletedRule = { ...r };
+        store.removeSceneRule(r.id);
+        if (store.syncLocators) await abletonService.syncSceneDeleteFromLive(deletedRule);
+      });
 
       row.append(barTag, inp, sel, del);
       this.scenesListEl.appendChild(row);
