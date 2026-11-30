@@ -398,65 +398,248 @@ export function computeCarvePlan(winner, loser, collision) {
   return { freqHz, gainDb, q, isLow };
 }
 
+function _buildActiveEntry(item, orb, reverbDecay, extra = {}) {
+  const pos = orb.mesh.position;
+  const rx = orb.mesh.scale.x;
+  const ry = orb.mesh.scale.y;
+  const rz = orb.mesh.scale.z;
+  const hz = yToFreq(item.y);
+  const db = abletonVolToDb(item.vol);
+  const clampedDb = Number.isFinite(db) ? clamp(db, DB_MIN, DB_MAX) : DB_MIN;
+  const apparentDb = clampedDb + kWeightDb(hz) * 0.35;
+  const bark = hzToBark(hz);
+
+  const sphereVol = (4 / 3) * Math.PI * rx * ry * rz;
+  const reverbVol = item.sendA > 0.04 ? sphereVol * item.sendA * (0.65 + reverbDecay * 0.85) : 0;
+  const itemVol = sphereVol + reverbVol;
+
+  return {
+    item,
+    pos,
+    rx,
+    ry,
+    rz,
+    hz,
+    db: clampedDb,
+    apparentDb,
+    bark,
+    itemVol,
+    ...extra,
+  };
+}
+
+function _evaluatePairCollision(a, b, reverbDecay, ignoredPairsSet, { isCrossStem = false, forcedWinner = null } = {}) {
+  if (ignoredPairsSet && ignoredPairsSet.size > 0) {
+    const key = [String(a.item.id), String(b.item.id)].sort().join("|");
+    if (ignoredPairsSet.has(key)) return null;
+  }
+
+  const mAB = computeDirectionalMasking(a, b, reverbDecay);
+  const mBA = computeDirectionalMasking(b, a, reverbDecay);
+
+  const aIsMasker = mAB.maskingDb >= mBA.maskingDb;
+  const dominant = aIsMasker ? mAB : mBA;
+  const secondary = aIsMasker ? mBA : mAB;
+
+  if (dominant.maskingDb <= 0.8) return null;
+
+  const dx = (a.pos.x - b.pos.x) / Math.max(0.1, a.rx + b.rx);
+  const dyGeo = Math.abs(a.pos.y - b.pos.y) / Math.max(0.1, a.ry + b.ry);
+  const dz = (a.pos.z - b.pos.z) / Math.max(0.1, a.rz + b.rz);
+  const normDist = Math.sqrt(dx * dx + dyGeo * dyGeo + dz * dz);
+  const geoOverlap = normDist < 0.85 ? 1 - normDist / 0.85 : 0;
+
+  const avgHz = Math.sqrt(a.hz * b.hz);
+  const isLowMud = a.hz < 380 && b.hz < 380;
+  const isReverbMud = dominant.reverbBlur >= 0.35 && Math.abs((a.item.pan ?? 0) - (b.item.pan ?? 0)) > 0.35;
+  const { reliefDb, appliedCuts } = getCarveRelief(a.item, b.item, avgHz);
+
+  const involvesAmbience = isAmbienceOrFxTrack(a.item) || isAmbienceOrFxTrack(b.item);
+  const isDrumPair =
+    (a.item.role === "overhead" && ["hihat", "snare", "tom"].includes(b.item.role)) ||
+    (b.item.role === "overhead" && ["hihat", "snare", "tom"].includes(a.item.role));
+
+  const effectiveMaskingDb = Math.max(0, dominant.maskingDb - reliefDb);
+  if (effectiveMaskingDb <= 1.0) return null;
+
+  const relevanceScale = involvesAmbience ? 0.58 : isDrumPair && avgHz > 3000 ? 0.65 : 1.0;
+  const reliefFactor = dominant.maskingDb > 0 ? clamp(effectiveMaskingDb / dominant.maskingDb, 0.15, 1) : 1;
+  const psychoSev = clamp(effectiveMaskingDb / 13.0, 0, 1);
+  const combinedSev = (psychoSev * 0.82 + geoOverlap * 0.18 * reliefFactor) * relevanceScale;
+  const severity = clamp(combinedSev * (isLowMud ? 1.15 : 1.0), 0, 1);
+
+  const minSev = isCrossStem ? 0.34 : 0.28;
+  if (severity < minSev) return null;
+
+  const suggested = forcedWinner || pickSuggestedWinner(a.item, b.item);
+  const masker = aIsMasker ? a.item : b.item;
+  const masked = aIsMasker ? b.item : a.item;
+  const isMutual = Math.abs(dominant.maskingDb - secondary.maskingDb) < 2.2;
+
+  return {
+    pairKey: [String(a.item.id), String(b.item.id)].sort().join("|"),
+    a: a.item,
+    b: b.item,
+    maskerId: masker.id,
+    maskedId: masked.id,
+    isMutual,
+    isCrossStem,
+    suggestedWinnerId: suggested.id,
+    severity,
+    rawMaskingDb: Number(dominant.maskingDb.toFixed(1)),
+    maskingDb: Number(effectiveMaskingDb.toFixed(1)),
+    reliefDb: Number(reliefDb.toFixed(1)),
+    appliedCuts,
+    overlapPct: Math.round(severity * 100),
+    avgHz,
+    isLowMud,
+    isUpward: dominant.isUpward,
+    isReverbMud,
+    involvesAmbience,
+    posA: a.pos.clone(),
+    posB: b.pos.clone(),
+  };
+}
+
 export function analyzeMixSpace(
   tracks,
   orbsMap,
   reverbDecay = 0.45,
   lufsTargetKey = "indie",
-  ignoredPairsSet = null
+  ignoredPairsSet = null,
+  macroOptions = null
 ) {
   const targetCfg = LUFS_TARGETS[lufsTargetKey] || LUFS_TARGETS.indie;
   const anySolo = tracks.some((t) => t.solo);
 
+  const isMacro = macroOptions?.viewMode === "macro" && Boolean(macroOptions?.macroData);
+  const expandedMacroId = isMacro ? macroOptions.expandedMacroId : null;
+  const macroData = isMacro ? macroOptions.macroData : null;
+  const virtualOrbsMap = macroOptions?.virtualOrbsMap || null;
+  const showContextGhosts = macroOptions?.showContextGhosts !== false;
+
   const active = [];
+  const crossStemBackground = [];
+  let contextLabel = "";
+
+  if (!isMacro) {
+    // MODO MIX 3D (Detalle): solo pistas hoja activas, nunca Buses ni pistas REF
+    for (const t of tracks) {
+      if (t.isGroup || t.isReference || t.hidden || t._isSilentHidden) continue;
+      const isSilent = t.mute || (anySolo && !t.solo) || t.vol <= 0.01;
+      if (isSilent) continue;
+      const orb = orbsMap.get(t.id);
+      if (!orb || !orb.group.visible) continue;
+      active.push(_buildActiveEntry(t, orb, reverbDecay));
+    }
+  } else if (!expandedMacroId) {
+    // MODO MACRO RAÍZ: Stems (Buses reales + Grupos Virtuales) + pistas sueltas, sin doble conteo ni REF
+    contextLabel = "Modo Macro · Stems & Buses";
+
+    for (const node of macroData.nodes) {
+      if (node.kind === "bus") {
+        const bus = node.busTrack;
+        if (!bus || bus.hidden || bus._isSilentHidden) continue;
+        const children = node.childTracks || [];
+        const allChildrenMuted = children.length > 0 && children.every((c) => c.mute || c.vol <= 0.01);
+        const childSoloed = children.some((c) => c.solo);
+        const isSilent =
+          bus.mute ||
+          allChildrenMuted ||
+          (anySolo && !bus.solo && !childSoloed) ||
+          bus.vol <= 0.01;
+        if (isSilent) continue;
+
+        const orb = orbsMap.get(bus.id);
+        if (!orb || !orb.group.visible) continue;
+        active.push(_buildActiveEntry(bus, orb, reverbDecay));
+      } else if (node.kind === "vgroup") {
+        const vOrb = virtualOrbsMap?.get(node.macroId);
+        const vItem = vOrb?.item;
+        if (!vOrb || !vItem || !vOrb.group.visible) continue;
+        const children = node.childTracks || [];
+        const childSoloed = children.some((c) => c.solo);
+        const isSilent =
+          vItem.mute ||
+          (anySolo && !childSoloed && !vItem.solo) ||
+          vItem.vol <= 0.01;
+        if (isSilent) continue;
+        active.push(_buildActiveEntry(vItem, vOrb, reverbDecay));
+      }
+    }
+
+    for (const t of macroData.looseTracks || []) {
+      if (t.isGroup || t.isReference || t.hidden || t._isSilentHidden) continue;
+      const isSilent = t.mute || (anySolo && !t.solo) || t.vol <= 0.01;
+      if (isSilent) continue;
+      const orb = orbsMap.get(t.id);
+      if (!orb || !orb.group.visible) continue;
+      active.push(_buildActiveEntry(t, orb, reverbDecay));
+    }
+  } else {
+    // MODO MACRO DRILL-DOWN: analiza pistas hijas del Stem expandido + choques opcionales contra otros Stems
+    const expandedNode = macroData.nodes.find((n) => n.macroId === expandedMacroId);
+    contextLabel = expandedNode ? `Drill-Down · ${expandedNode.name}` : "Drill-Down";
+    const childIds = new Set((expandedNode?.childTracks || []).map((c) => String(c.id)));
+
+    for (const t of tracks) {
+      if (!childIds.has(String(t.id))) continue;
+      if (t.isGroup || t.isReference || t.hidden || t._isSilentHidden) continue;
+      const isSilent = t.mute || (anySolo && !t.solo) || t.vol <= 0.01;
+      if (isSilent) continue;
+      const orb = orbsMap.get(t.id);
+      if (!orb || !orb.group.visible) continue;
+      active.push(_buildActiveEntry(t, orb, reverbDecay));
+    }
+
+    // Otros Stems como referencia de choque cruzado (sin sumarlos a la ocupación del Stem)
+    for (const node of macroData.nodes) {
+      if (node.macroId === expandedMacroId) continue;
+      if (node.kind === "bus") {
+        const bus = node.busTrack;
+        if (!bus || bus.hidden || bus.mute || bus.vol <= 0.01) continue;
+        const children = node.childTracks || [];
+        if (children.length > 0 && children.every((c) => c.mute || c.vol <= 0.01)) continue;
+        if (anySolo && !bus.solo && !children.some((c) => c.solo)) continue;
+        const orb = orbsMap.get(bus.id);
+        if (!orb) continue;
+        crossStemBackground.push(_buildActiveEntry(bus, orb, reverbDecay));
+      } else if (node.kind === "vgroup") {
+        const vOrb = virtualOrbsMap?.get(node.macroId);
+        const vItem = vOrb?.item;
+        if (!vOrb || !vItem || vItem.mute || vItem.vol <= 0.01) continue;
+        const children = node.childTracks || [];
+        if (anySolo && !children.some((c) => c.solo) && !vItem.solo) continue;
+        crossStemBackground.push(_buildActiveEntry(vItem, vOrb, reverbDecay));
+      }
+    }
+  }
+
   let totalGeoVol = 0;
   let lowEndGeoVol = 0;
-
   const bandEnergy = { low: 0, lowMid: 0, highMid: 0, high: 0 };
   const lowEndStereoWarnings = [];
 
-  for (const t of tracks) {
-    if (t.isGroup || t.hidden || t._isSilentHidden) continue;
-    const isSilent = t.mute || (anySolo && !t.solo) || t.vol <= 0.01;
-    if (isSilent) continue;
+  for (const entry of active) {
+    const t = entry.item;
+    totalGeoVol += entry.itemVol;
+    if (entry.hz < 250) lowEndGeoVol += entry.itemVol;
 
-    const orb = orbsMap.get(t.id);
-    if (!orb || !orb.group.visible) continue;
-
-    const pos = orb.mesh.position;
-    const rx = orb.mesh.scale.x;
-    const ry = orb.mesh.scale.y;
-    const rz = orb.mesh.scale.z;
-    const hz = yToFreq(t.y);
-    const db = abletonVolToDb(t.vol);
-    const clampedDb = Number.isFinite(db) ? clamp(db, DB_MIN, DB_MAX) : DB_MIN;
-    const apparentDb = clampedDb + kWeightDb(hz) * 0.35;
-    const bark = hzToBark(hz);
-
-    const sphereVol = (4 / 3) * Math.PI * rx * ry * rz;
-    const reverbVol = t.sendA > 0.04 ? sphereVol * t.sendA * (0.65 + reverbDecay * 0.85) : 0;
-    const itemVol = sphereVol + reverbVol;
-
-    totalGeoVol += itemVol;
-    if (hz < 250) lowEndGeoVol += itemVol;
-
-    const energy = Math.pow(10, apparentDb / 10);
-    if (hz < 250) bandEnergy.low += energy;
-    else if (hz < 1000) bandEnergy.lowMid += energy;
-    else if (hz < 5000) bandEnergy.highMid += energy;
+    const energy = Math.pow(10, entry.apparentDb / 10);
+    if (entry.hz < 250) bandEnergy.low += energy;
+    else if (entry.hz < 1000) bandEnergy.lowMid += energy;
+    else if (entry.hz < 5000) bandEnergy.highMid += energy;
     else bandEnergy.high += energy;
 
-    if (hz < 150 && Math.abs(t.pan ?? 0) > 0.22 && clampedDb > -24) {
+    if (entry.hz < 150 && Math.abs(t.pan ?? 0) > 0.22 && entry.db > -24) {
       lowEndStereoWarnings.push({
         id: t.id,
         name: t.name,
-        hz,
+        hz: entry.hz,
         pan: t.pan ?? 0,
-        db: clampedDb,
+        db: entry.db,
       });
     }
-
-    active.push({ item: t, pos, rx, ry, rz, hz, db: clampedDb, apparentDb, bark });
   }
 
   const usableBudget = BOX_VOLUME * 0.24 * (targetCfg.spaceBudget / 0.78);
@@ -489,82 +672,30 @@ export function analyzeMixSpace(
   const collisions = [];
   for (let i = 0; i < active.length; i++) {
     for (let j = i + 1; j < active.length; j++) {
-      const a = active[i];
-      const b = active[j];
+      const col = _evaluatePairCollision(active[i], active[j], reverbDecay, ignoredPairsSet, {
+        isCrossStem: false,
+      });
+      if (col) collisions.push(col);
+    }
+  }
 
-      if (ignoredPairsSet && ignoredPairsSet.size > 0) {
-        const key = [String(a.item.id), String(b.item.id)].sort().join("|");
-        if (ignoredPairsSet.has(key)) continue;
-      }
-
-      const mAB = computeDirectionalMasking(a, b, reverbDecay);
-      const mBA = computeDirectionalMasking(b, a, reverbDecay);
-
-      const aIsMasker = mAB.maskingDb >= mBA.maskingDb;
-      const dominant = aIsMasker ? mAB : mBA;
-      const secondary = aIsMasker ? mBA : mAB;
-
-      if (dominant.maskingDb <= 0.8) continue;
-
-      const dx = (a.pos.x - b.pos.x) / Math.max(0.1, a.rx + b.rx);
-      const dyGeo = Math.abs(a.pos.y - b.pos.y) / Math.max(0.1, a.ry + b.ry);
-      const dz = (a.pos.z - b.pos.z) / Math.max(0.1, a.rz + b.rz);
-      const normDist = Math.sqrt(dx * dx + dyGeo * dyGeo + dz * dz);
-      const geoOverlap = normDist < 0.85 ? 1 - normDist / 0.85 : 0;
-
-      const avgHz = Math.sqrt(a.hz * b.hz);
-      const isLowMud = a.hz < 380 && b.hz < 380;
-      const isReverbMud = dominant.reverbBlur >= 0.35 && Math.abs((a.item.pan ?? 0) - (b.item.pan ?? 0)) > 0.35;
-      const { reliefDb, appliedCuts } = getCarveRelief(a.item, b.item, avgHz);
-
-      // Pistas de ambiente/reverb y pares naturales de batería (OH+HiHat) tienen menor peso psicoacústico
-      const involvesAmbience = isAmbienceOrFxTrack(a.item) || isAmbienceOrFxTrack(b.item);
-      const isDrumPair =
-        (a.item.role === "overhead" && ["hihat", "snare", "tom"].includes(b.item.role)) ||
-        (b.item.role === "overhead" && ["hihat", "snare", "tom"].includes(a.item.role));
-
-      const effectiveMaskingDb = Math.max(0, dominant.maskingDb - reliefDb);
-      if (effectiveMaskingDb <= 1.0) continue;
-
-      const relevanceScale = involvesAmbience ? 0.58 : isDrumPair && avgHz > 3000 ? 0.65 : 1.0;
-      const reliefFactor = dominant.maskingDb > 0 ? clamp(effectiveMaskingDb / dominant.maskingDb, 0.15, 1) : 1;
-      const psychoSev = clamp(effectiveMaskingDb / 13.0, 0, 1);
-      const combinedSev = (psychoSev * 0.82 + geoOverlap * 0.18 * reliefFactor) * relevanceScale;
-      const severity = clamp(combinedSev * (isLowMud ? 1.15 : 1.0), 0, 1);
-
-      if (severity >= 0.28) {
-        const suggested = pickSuggestedWinner(a.item, b.item);
-        const masker = aIsMasker ? a.item : b.item;
-        const masked = aIsMasker ? b.item : a.item;
-        const isMutual = Math.abs(dominant.maskingDb - secondary.maskingDb) < 2.2;
-
-        collisions.push({
-          pairKey: [String(a.item.id), String(b.item.id)].sort().join("|"),
-          a: a.item,
-          b: b.item,
-          maskerId: masker.id,
-          maskedId: masked.id,
-          isMutual,
-          suggestedWinnerId: suggested.id,
-          severity,
-          rawMaskingDb: Number(dominant.maskingDb.toFixed(1)),
-          maskingDb: Number(effectiveMaskingDb.toFixed(1)),
-          reliefDb: Number(reliefDb.toFixed(1)),
-          appliedCuts,
-          overlapPct: Math.round(severity * 100),
-          avgHz,
-          isLowMud,
-          isUpward: dominant.isUpward,
-          isReverbMud,
-          involvesAmbience,
-          posA: a.pos.clone(),
-          posB: b.pos.clone(),
+  const crossStemWarnings = [];
+  if (expandedMacroId && crossStemBackground.length > 0) {
+    for (const childEntry of active) {
+      for (const otherStem of crossStemBackground) {
+        const col = _evaluatePairCollision(childEntry, otherStem, reverbDecay, ignoredPairsSet, {
+          isCrossStem: true,
+          forcedWinner: otherStem.item,
         });
+        if (!col) continue;
+        if (showContextGhosts) collisions.push(col);
+        else crossStemWarnings.push(col);
       }
     }
   }
 
   collisions.sort((x, y) => y.severity - x.severity);
+  crossStemWarnings.sort((x, y) => y.severity - x.severity);
 
   return {
     occupancyPct,
@@ -574,7 +705,9 @@ export function analyzeMixSpace(
     densityZone,
     densityClass,
     activeCount: active.length,
+    contextLabel,
     collisions: collisions.slice(0, 6),
+    crossStemWarnings: crossStemWarnings.slice(0, 3),
   };
 }
 // =========================================================================

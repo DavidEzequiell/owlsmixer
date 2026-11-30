@@ -172,7 +172,7 @@
         <span id="hud-master-clip" class="clip-badge hidden">CLIP</span>
       </div>
 
-      <!-- ZONA 2B: Presets & Bancos A/B/C/D -->
+      <!-- ZONA 2B: Presets, Bancos A/B/C/D & A/B Referencia -->
       <div class="toolbar-pill" aria-label="Presets y Bancos de Mix">
         <button id="btn-open-presets" class="primary">🎛 Presets</button>
         <div class="segmented" id="mix-banks-group" title="Clic: Guardar/Cargar banco · Shift+Clic o Clic Der: Sobreescribir">
@@ -181,6 +181,7 @@
           <button data-bank="C" class="bank-btn">C</button>
           <button data-bank="D" class="bank-btn">D</button>
         </div>
+        <button id="btn-ab-ref" class="btn-toggle hidden" title="Alternar escucha en Solo de la pista de Referencia (sin desarmar tus Solos/Mutes actuales)">⇄ A/B Ref</button>
       </div>
 
       <!-- ZONA 2C: Atajos rápidos y Vista -->
@@ -213,12 +214,18 @@
     </div>
 
     <div id="eq-banner" class="eq-banner hidden"></div>
+    <div id="macro-breadcrumb" class="eq-banner macro-breadcrumb hidden" aria-label="Navegación Macro Drill-Down">
+      <button type="button" id="btn-macro-back" class="mini-btn" title="Volver a vista Macro (Esc)">← Volver a Macro</button>
+      <span id="macro-breadcrumb-trail" class="macro-breadcrumb-trail"></span>
+      <button type="button" id="btn-macro-ghosts" class="mini-btn" title="Mostrar el resto de Stems/Buses como fantasmas semitransparentes de fondo">👻 Contexto</button>
+    </div>
     <div id="drag-tooltip" class="drag-tooltip hidden"></div>
 
     <!-- ZONA 3 (Dock Inferior Central): Controles exclusivos del Stage 3D & DRY -->
     <div class="render-dock" aria-label="Controles del Render 3D">
-      <div class="segmented" id="view-mode-switch" title="Alternar entre Mix 3D y EQ Window (Tecla E)">
+      <div class="segmented" id="view-mode-switch" title="Alternar entre Mix 3D, Macro (Buses & Stems) y EQ Window (Tecla E)">
         <button data-view="mix" class="active">Mix 3D</button>
+        <button data-view="macro">Macro</button>
         <button data-view="eq">EQ Window</button>
       </div>
       <span class="pill-sep"></span>

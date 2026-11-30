@@ -230,6 +230,33 @@ windowManager.registerWindow("scenes", {
 windowManager.registerSidebarPanel("groups", document.getElementById("section-groups"));
 windowManager.registerSidebarPanel("inspector", document.getElementById("inspector"));
 
+async function performToggleAbRef() {
+  if (historyBusy || abletonService.isBusy()) return;
+  const prevMap = new Map(
+    store.tracks.map((t) => [t.id, { solo: Boolean(t.solo), mute: Boolean(t.mute) }])
+  );
+  const { changes } = store.toggleAbRefState();
+  for (const ch of changes) {
+    const track = store.getTrackById(ch.trackId);
+    if (!track) continue;
+    const prev = prevMap.get(track.id);
+    if (prev) {
+      track.solo = prev.solo;
+      track.mute = prev.mute;
+    }
+    if (Boolean(track.mute) !== Boolean(ch.mute)) {
+      await abletonService.setMute(track, ch.mute, false);
+    }
+    if (Boolean(track.solo) !== Boolean(ch.solo)) {
+      await abletonService.setSolo(track, ch.solo, false);
+    }
+  }
+  sidebar.syncMuteSoloBadges();
+  stage.updateAllOrbs();
+  hud.syncAbRefUI();
+  runMixAnalysis();
+}
+
 const hud = new HudUI({
   windowManager,
   onRescan: () => rescanAll(),
@@ -250,7 +277,9 @@ const hud = new HudUI({
   onOpenRemap: () => openRemapAssistant(),
   onTogglePresets: () => presetsModal.toggle(),
   onImportMix: handleImportMix,
+  onToggleAbRef: performToggleAbRef,
 });
+
 
 // Botón compacto para alternar entre Modo Demo y Ableton Live desde la barra de estado
 const statusCluster = document.getElementById("status-text")?.parentNode;
@@ -297,13 +326,22 @@ const sidebar = new SidebarUI({
 const psychoPanel = new PsychoPanelUI();
 
 function runMixAnalysis(forceUI = false) {
-  if (store.viewMode !== "mix") return;
+  if (store.viewMode === "eq") return;
+  const isMacro = store.viewMode === "macro";
+  const macroData = isMacro ? store.getMacroNodes() : null;
   store.mixAnalysis = analyzeMixSpace(
     store.tracks,
     stage.orbs,
     store.reverbInfo.decay,
     store.settings.lufsTarget,
-    store.ignoredCollisions
+    store.ignoredCollisions,
+    {
+      viewMode: store.viewMode,
+      expandedMacroId: store.expandedMacroId,
+      macroData,
+      virtualOrbsMap: stage.virtualMacroOrbs,
+      showContextGhosts: store.settings.macroContextGhosts !== false,
+    }
   );
   stage.updateCollisions(store.mixAnalysis.collisions);
   psychoPanel.updateAnalysis(forceUI);
@@ -345,6 +383,7 @@ const interaction = new Interaction3D(stage, {
     else if (interaction.isFocusSoloActive()) await interaction.exitFocusSolo();
     else if (remapModal.isOpen()) remapModal.close();
     else if (newProjectModal.isOpen()) newProjectModal.close();
+    else if (store.viewMode === "macro" && store.expandedMacroId) store.exitMacroDrillDown();
     else store.setSelection([]);
   },
 });
@@ -503,10 +542,41 @@ store.on("view-mode", (mode) => {
   }
 });
 
+let preDrillCam = null;
+
+store.on("macro-changed", (expandedId) => {
+  if (expandedId) {
+    if (!preDrillCam) {
+      preDrillCam = {
+        pos: stage.camera.position.clone(),
+        target: stage.controls.target.clone(),
+      };
+    }
+    const node = store.getMacroNodeById(expandedId);
+    stage.updateAllOrbs();
+    if (node?.childTracks?.length) {
+      stage.focusOnTracks(node.childTracks);
+    }
+  } else {
+    stage.updateAllOrbs();
+    if (preDrillCam) {
+      stage.animateCameraTo(preDrillCam.pos, preDrillCam.target, 260);
+      preDrillCam = null;
+    }
+  }
+  sidebar.renderGroupsBar();
+  sidebar.renderTrackList();
+  sidebar.updateInspector();
+  hud.syncMacroBreadcrumbUI();
+  runMixAnalysis(true);
+});
+
+store.on("request-ab-ref-toggle", () => performToggleAbRef());
+
 store.on("eq-changed", () => {
   stage.eqWindow.sync();
   hud.syncViewModeUI();
-  if (store.viewMode === "mix") runMixAnalysis();
+  if (store.viewMode !== "eq") runMixAnalysis();
 });
 
 store.on("request-mix-analysis", () => {
@@ -516,6 +586,7 @@ store.on("request-mix-analysis", () => {
 store.on("groups", () => {
   sidebar.renderGroupsBar();
   sidebar.renderTrackList();
+  sidebar.updateInspector();
 });
 
 store.on("reverb-changed", () => {
@@ -525,6 +596,7 @@ store.on("reverb-changed", () => {
 });
 
 store.on("snapshot-applied", () => {
+  if (store.isAbRefActive) store.clearAbRefState();
   store.tracks.forEach((t) => {
     stage.rebuildOrbLabel(t);
     stage.updateOrbColor(t);
@@ -536,6 +608,7 @@ store.on("snapshot-applied", () => {
   sidebar.syncMuteSoloBadges();
   sidebar.updateInspector();
   hud.syncViewModeUI();
+  hud.syncAbRefUI();
 });
 
 store.on("master-meter", () => {

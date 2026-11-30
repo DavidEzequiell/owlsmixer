@@ -143,6 +143,13 @@ export class PsychoPanelUI {
     const a = store.mixAnalysis;
     this.selTarget.value = store.settings.lufsTarget;
 
+    const envNoteEl = document.querySelector("#psycho-window .psycho-env-note");
+    if (envNoteEl) {
+      envNoteEl.textContent = a.contextLabel
+        ? `${a.contextLabel} · ${a.activeCount} activos (REF excluida)`
+        : "Medición estimada por envolvente Live (análisis PCM en futuro VST3)";
+    }
+
     this.valSpacePct.textContent = `${a.occupancyPct}%`;
     this.badgeZone.textContent = a.densityZone;
     this.badgeZone.className = `pill-info ${a.densityClass}`;
@@ -168,15 +175,23 @@ export class PsychoPanelUI {
       this.btnRestoreIgnored.textContent = `👁 Ignorados (${ignoredCount})`;
     }
 
-    // Evitar que la lista salte mientras el usuario está posicionando el mouse sobre una tarjeta
     const allowWhileHover = force || performance.now() < this._forceRenderUntil;
     if (!allowWhileHover && this.collisionList.matches(":hover")) return;
     this.collisionList.innerHTML = "";
 
-    const collisions = a.collisions || [];
+    const expandIds = (item) => {
+      if (!item) return [];
+      if (item.isVirtualMacro) return (item.childTracks || []).map((t) => t.id);
+      return [item.id];
+    };
+
+    const allCollisions = [
+      ...(a.collisions || []),
+      ...(a.crossStemWarnings || []),
+    ];
     const lowStereo = a.lowEndStereoWarnings || [];
 
-    if (collisions.length === 0 && lowStereo.length === 0) {
+    if (allCollisions.length === 0 && lowStereo.length === 0) {
       const ok = document.createElement("div");
       ok.className = "collision-ok";
       ok.textContent = ignoredCount > 0
@@ -186,13 +201,13 @@ export class PsychoPanelUI {
       return;
     }
 
-    collisions.slice(0, 3).forEach((c) => {
+    allCollisions.slice(0, 3).forEach((c) => {
       const card = document.createElement("div");
       card.className = "collision-card" + (c.isLowMud ? " is-mud" : "");
 
       const pairKey = c.pairKey || store.collisionPairKey(c.a.id, c.b.id);
       const customWinId = this._customWinners.get(pairKey);
-      const winnerId = customWinId && (customWinId === c.a.id || customWinId === c.b.id)
+      const winnerId = !c.isCrossStem && customWinId && (customWinId === c.a.id || customWinId === c.b.id)
         ? customWinId
         : c.suggestedWinnerId;
       const winner = winnerId === c.a.id ? c.a : c.b;
@@ -202,16 +217,16 @@ export class PsychoPanelUI {
       const masked = c.maskerId === c.a.id ? c.b : c.a;
       const arrow = c.isMutual ? "↔" : "→";
 
-      // Cabecera del choque + botón Ignorar
       const topBar = document.createElement("div");
       topBar.className = "collision-card-top";
 
       const headerBtn = document.createElement("button");
       headerBtn.type = "button";
       headerBtn.className = "collision-item";
-      headerBtn.title = "Clic para seleccionar ambas pistas en el mapa 3D";
+      headerBtn.title = "Clic para seleccionar ambas partes";
 
       const tags = [];
+      if (c.isCrossStem) tags.push("vs Stem");
       if (c.isLowMud) tags.push("Barro");
       else if (c.isUpward) tags.push("Upward");
       if (c.involvesAmbience) tags.push("Amb/FX");
@@ -228,7 +243,11 @@ export class PsychoPanelUI {
       headerBtn.append(namesSpan, metaSpan);
       headerBtn.addEventListener("click", () => {
         headerBtn.blur();
-        store.setSelection([c.a.id, c.b.id]);
+        if (c.isCrossStem) {
+          store.setSelection(expandIds(loser));
+        } else {
+          store.setSelection([...expandIds(c.a), ...expandIds(c.b)]);
+        }
       });
 
       const btnIgnore = document.createElement("button");
@@ -245,7 +264,6 @@ export class PsychoPanelUI {
       topBar.append(headerBtn, btnIgnore);
       card.appendChild(topBar);
 
-      // Línea clara de qué pista se va a priorizar y botón para invertir
       const roleBar = document.createElement("div");
       roleBar.className = "collision-priority-row";
 
@@ -253,22 +271,25 @@ export class PsychoPanelUI {
       roleTxt.className = "col-priority-label";
       roleTxt.innerHTML = `Priorizar <b>${winner.name}</b> · ajustar <b>${loser.name}</b>:`;
 
-      const btnSwap = document.createElement("button");
-      btnSwap.type = "button";
-      btnSwap.className = "mini-btn col-swap-btn";
-      btnSwap.textContent = "⇄ Invertir";
-      btnSwap.title = `Cambiar prioridad: mantener ${loser.name} al frente y ajustar ${winner.name}`;
-      btnSwap.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this._customWinners.set(pairKey, loser.id);
-        this._forceRenderUntil = performance.now() + 1000;
-        this.updateAnalysis(true);
-      });
+      roleBar.appendChild(roleTxt);
 
-      roleBar.append(roleTxt, btnSwap);
+      if (!c.isCrossStem) {
+        const btnSwap = document.createElement("button");
+        btnSwap.type = "button";
+        btnSwap.className = "mini-btn col-swap-btn";
+        btnSwap.textContent = "⇄ Invertir";
+        btnSwap.title = `Cambiar prioridad: mantener ${loser.name} al frente y ajustar ${winner.name}`;
+        btnSwap.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this._customWinners.set(pairKey, loser.id);
+          this._forceRenderUntil = performance.now() + 1000;
+          this.updateAnalysis(true);
+        });
+        roleBar.appendChild(btnSwap);
+      }
+
       card.appendChild(roleBar);
 
-      // Si ya se aplicaron cortes o se trabajó recién, mostrar registro claro
       const worked = this._recentlyWorked.get(pairKey);
       if ((Array.isArray(c.appliedCuts) && c.appliedCuts.length > 0) || worked) {
         const appliedEl = document.createElement("div");
@@ -303,18 +324,49 @@ export class PsychoPanelUI {
         }
       };
 
-      // Botones con PREVIEW EXPLÍCITA de lo que hace cada uno
       const actions = document.createElement("div");
       actions.className = "collision-actions";
       const plan = computeCarvePlan(winner, loser, c);
 
-      if (loser.locked) {
+      if (loser.isVirtualMacro) {
+        const expandBtn = document.createElement("button");
+        expandBtn.type = "button";
+        expandBtn.className = "mini-btn carve-btn suggested";
+        expandBtn.textContent = `🔍 Expandir ${loser.name}`;
+        expandBtn.title = "Entrar al Grupo Virtual para esculpir sus pistas hijas";
+        expandBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          store.enterMacroBus(loser.macroId);
+        });
+        actions.appendChild(expandBtn);
+
+        const panPrev = previewNextPan(winner, loser);
+        if (c.avgHz >= 160 && panPrev.canMove && !loser.locked) {
+          const panDelta = panPrev.nextPan - panPrev.prevPan;
+          const panBtn = document.createElement("button");
+          panBtn.type = "button";
+          panBtn.className = "mini-btn carve-btn";
+          panBtn.textContent = `↔ Pan Stem ${formatPan(panPrev.prevPan)} → ${formatPan(panPrev.nextPan)}`;
+          panBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const targets = (loser.childTracks || []).filter((t) => !t.locked && !t.hidden && !t.isReference);
+            if (targets.length === 0) return;
+            store.pushHistory(store.captureSnapshot());
+            targets.forEach((ch) => {
+              ch.pan = clamp((ch.pan || 0) + panDelta, -1, 1);
+              ch._ableton.setPanLive(ch.pan, true);
+            });
+            store.emit("track-changed", null);
+            store.emit("request-mix-analysis");
+          });
+          actions.appendChild(panBtn);
+        }
+      } else if (loser.locked) {
         const lockedMsg = document.createElement("div");
         lockedMsg.className = "col-locked-msg";
-        lockedMsg.textContent = `🔒 ${loser.name} está bloqueada (desbloqueala o tocá ⇄ Invertir)`;
+        lockedMsg.textContent = `🔒 ${loser.name} está bloqueada${c.isCrossStem ? "" : " (desbloqueala o tocá ⇄ Invertir)"}`;
         actions.appendChild(lockedMsg);
       } else {
-        // 1) Acción primaria (EQ o Nivel si <160Hz sin EQ)
         if (loser.eq?.hasDevice) {
           const eqBtn = document.createElement("button");
           eqBtn.type = "button";
@@ -339,7 +391,6 @@ export class PsychoPanelUI {
           actions.appendChild(lowBtn);
         }
 
-        // 2) Acción explícita de Pan (con origen -> destino exacto)
         const panPrev = previewNextPan(winner, loser);
         if (c.avgHz >= 160 && panPrev.canMove) {
           const panBtn = document.createElement("button");
@@ -354,7 +405,6 @@ export class PsychoPanelUI {
           actions.appendChild(panBtn);
         }
 
-        // 3) Acción explícita de Ducking (Compressor)
         if (loser.dynamics?.canDuck && (loser.eq?.hasDevice || plan.freqHz >= 160)) {
           const duckBtn = document.createElement("button");
           duckBtn.type = "button";

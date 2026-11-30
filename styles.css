@@ -2566,3 +2566,46 @@ body[data-skin="youtube_2010s"] .ref-badge {
   color: #92400e;
   border-color: #d97706;
 }
+/* =========================================================================
+   v0.0.93: MODO MACRO (BREADCRUMB DRILL-DOWN & A/B REF)
+   ========================================================================= */
+.macro-breadcrumb {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  z-index: 88;
+}
+.macro-breadcrumb-trail {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+#btn-ab-ref.dry-on {
+  background: rgba(245, 158, 11, 0.25);
+  border-color: var(--warn);
+  color: #fde68a;
+  font-weight: 700;
+}
+
+body[data-skin="gibson_90s"] .macro-breadcrumb,
+body[data-skin="macintosh_classic"] .macro-breadcrumb {
+  background: #dfdfdf;
+  color: #000000;
+  border-color: #404040;
+  border-radius: 0;
+}
+body[data-skin="gibson_90s"] .macro-breadcrumb-trail,
+body[data-skin="macintosh_classic"] .macro-breadcrumb-trail {
+  color: #000000;
+}
+body[data-skin="youtube_2010s"] .macro-breadcrumb {
+  background: #ffffff;
+  color: #222222;
+  border-color: #cc181e;
+  border-radius: 2px;
+}
+body[data-skin="youtube_2010s"] .macro-breadcrumb-trail {
+  color: #222222;
+}

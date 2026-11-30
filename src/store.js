@@ -36,7 +36,7 @@ export function formatPan(pan) {
   return pan < 0 ? `${Math.round(-pan * 50)}L` : `${Math.round(pan * 50)}R`;
 }
 
-export const APP_VERSION = "0.0.92";
+export const APP_VERSION = "0.0.93";
 
 const SETTINGS_KEY = "owls3d_settings_v3";
 const SESSIONS_INDEX_KEY = "owls3d_sessions_index_v1";
@@ -56,6 +56,7 @@ const DEFAULT_SETTINGS = {
   autoFadeSilent: false,   // Atenuar/ocultar pistas sin señal durante Play
   hideEmptyTracks: true,   // Ocultar pistas vacías (sin clips, sin In, sin señal)
   presetRelativeVol: false,// Aplicar presets conservando volumen promedio actual
+  macroContextGhosts: true,// Mostrar otros Stems como fantasmas durante Drill-Down
   colorTemplate: "art_of_mixing",
   customRoleColors: {},    // Colores personalizados por rol
   showEqTips: true,
@@ -130,7 +131,11 @@ class Store extends EventTarget {
       predelayParam: null,
     };
 
-    this.viewMode = "mix"; // "mix" | "eq"
+    this.viewMode = "mix"; // "mix" | "macro" | "eq"
+    this.lastSpatialViewMode = "mix"; // "mix" | "macro"
+    this.expandedMacroId = null; // null | "bus:<trackId>" | "vg:<vGroupId>"
+    this.isAbRefActive = false;
+    this.abRefSavedState = null;
 
     // Telemetría Master & Análisis Psicoacústico
     this.masterStats = {
@@ -173,8 +178,13 @@ class Store extends EventTarget {
     this.lastSessionRestored = false;
 
     // Se registra primero para restaurar metadata 3D/roles/bancos ANTES de que la UI y el 3D rendericen
+    // Se registra primero para restaurar metadata 3D/roles/bancos ANTES de que la UI y el 3D rendericen
     this.on("tracks-loaded", () => {
       this.restoreSessionForCurrentTracks();
+      this.pruneMacroState();
+      if (this.isAbRefActive && !this.hasReferenceTracks()) {
+        this.clearAbRefState();
+      }
     });
 
     const autosaveEvents = [
@@ -221,6 +231,7 @@ class Store extends EventTarget {
     this.emit("settings", this.settings);
   }
   // Limpia el estado efímero de sesión (al cambiar Demo ↔ Live o cambiar de proyecto)
+  // Limpia el estado efímero de sesión (al cambiar Demo ↔ Live o cambiar de proyecto)
   resetSessionState() {
     clearTimeout(this._autosaveTimer);
     this._autosaveTimer = null;
@@ -234,6 +245,9 @@ class Store extends EventTarget {
     this.collapsedGroups.clear();
     this.ignoredCollisions.clear();
     this.selectedIds.clear();
+    this.expandedMacroId = null;
+    this.isAbRefActive = false;
+    this.abRefSavedState = null;
     this.scenes = [];
     this.scenesAutoEnabled = false;
     this.syncLocators = false;
@@ -245,6 +259,8 @@ class Store extends EventTarget {
     this.emit("banks-changed");
     this.emit("scenes-changed");
     this.emit("selection");
+    this.emit("macro-changed", this.expandedMacroId);
+    this.emit("ab-ref-changed", false);
   }
 
   pruneInvalidSelection() {
@@ -256,6 +272,7 @@ class Store extends EventTarget {
         changed = true;
       }
     }
+    this.pruneMacroState();
     if (changed) this.emit("selection");
   }
 
@@ -289,9 +306,17 @@ class Store extends EventTarget {
   }
 
   setViewMode(mode) {
-    const next = mode === "eq" ? "eq" : "mix";
+    const next = mode === "eq" ? "eq" : mode === "macro" ? "macro" : "mix";
     if (this.viewMode === next) return;
+    const prev = this.viewMode;
     this.viewMode = next;
+    if (next === "mix" || next === "macro") {
+      this.lastSpatialViewMode = next;
+    }
+    if (next === "mix" && prev === "macro" && this.expandedMacroId !== null) {
+      this.expandedMacroId = null;
+      this.emit("macro-changed", null);
+    }
     this.emit("view-mode", next);
   }
 
@@ -300,6 +325,232 @@ class Store extends EventTarget {
     if (this.selectedIds.has(sid)) this.selectedIds.delete(sid);
     else this.selectedIds.add(sid);
     this.emit("selection");
+  }
+
+  // =========================================================================
+  // MODO MACRO (BUSES & STEMS) + DRILL-DOWN + A/B REF
+  // =========================================================================
+  getTrackAbletonBusId(track) {
+    if (!track) return null;
+    const raw = track.groupId ?? track.parentGroupId ?? track.parentId ?? null;
+    if (raw === null || raw === undefined || raw === "") return null;
+    const gid = String(raw);
+    if (gid === String(track.id)) return null;
+    return this.tracks.some((t) => t.isGroup && String(t.id) === gid) ? gid : null;
+  }
+
+  _isTrackVisiblyHidden(t) {
+    return Boolean(t.hidden || (this.settings.hideEmptyTracks && (t.isEmpty || t._isEmptyHidden)));
+  }
+
+  getMacroNodes() {
+    const nodes = [];
+    const collapsedTrackIds = new Set();
+
+    // 1. Buses reales de Ableton (isGroup)
+    const busTracks = this.tracks.filter((t) => t.isGroup);
+    for (const bus of busTracks) {
+      const childTracks = this.tracks.filter(
+        (t) => !t.isGroup && !t.isReference && this.getTrackAbletonBusId(t) === String(bus.id)
+      );
+      childTracks.forEach((c) => collapsedTrackIds.add(String(c.id)));
+
+      if (this._isTrackVisiblyHidden(bus) && childTracks.every((c) => this._isTrackVisiblyHidden(c))) {
+        continue;
+      }
+
+      const activeChildren = childTracks.filter((c) => !this._isTrackVisiblyHidden(c));
+      const count = activeChildren.length > 0 ? activeChildren.length : childTracks.length;
+
+      nodes.push({
+        macroId: `bus:${bus.id}`,
+        kind: "bus",
+        id: String(bus.id),
+        name: bus.name,
+        colorHex: bus.colorHex || "#60a5fa",
+        role: bus.role || "bus",
+        busTrack: bus,
+        vGroup: null,
+        childTracks,
+        activeChildCount: count,
+        pan: Number(bus.pan) || 0,
+        vol: Number.isFinite(Number(bus.vol)) ? Number(bus.vol) : 0.85,
+        sendA: Number(bus.sendA) || 0,
+        y: Number(bus.y) || 0,
+        shape: bus.shape || "sphere",
+        sizeScale: clamp((Number(bus.sizeScale) || 1) * (1 + Math.min(0.45, Math.max(0, count - 1) * 0.06)), 0.75, 2.4),
+        meter: Math.max(Number(bus.meter) || 0, Number(bus.meterL) || 0, Number(bus.meterR) || 0),
+        mute: Boolean(bus.mute),
+        solo: Boolean(bus.solo),
+        locked: Boolean(bus.locked),
+      });
+    }
+
+    // 2. Grupos Virtuales de Owls (síntesis ponderada por volumen)
+    for (const vg of this.virtualGroups) {
+      const childTracks = this.tracks.filter(
+        (t) => !t.isGroup && !t.isReference && t.vGroupId === vg.id
+      );
+      childTracks.forEach((c) => collapsedTrackIds.add(String(c.id)));
+      if (childTracks.length === 0) continue;
+
+      const activeChildren = childTracks.filter((c) => !this._isTrackVisiblyHidden(c));
+      const pool = activeChildren.length > 0 ? activeChildren : childTracks;
+
+      let wSum = 0;
+      let panSum = 0;
+      let ySum = 0;
+      let volSum = 0;
+      let sendSum = 0;
+      let sizeSum = 0;
+      let maxMeter = 0;
+
+      for (const ch of pool) {
+        const w = Math.max(0.05, Number(ch.vol) || 0.05);
+        wSum += w;
+        panSum += (Number(ch.pan) || 0) * w;
+        ySum += (Number(ch.y) || 0) * w;
+        volSum += Number(ch.vol) || 0;
+        sendSum += (Number(ch.sendA) || 0) * w;
+        sizeSum += Number(ch.sizeScale) || 1;
+        const m = Math.max(Number(ch.meter) || 0, Number(ch.meterL) || 0, Number(ch.meterR) || 0);
+        if (m > maxMeter) maxMeter = m;
+      }
+
+      const avgSize = pool.length > 0 ? sizeSum / pool.length : 1;
+      nodes.push({
+        macroId: `vg:${vg.id}`,
+        kind: "vgroup",
+        id: String(vg.id),
+        name: vg.name,
+        colorHex: vg.color || "#38bdf8",
+        role: pool[0]?.role || "synth",
+        busTrack: null,
+        vGroup: vg,
+        childTracks,
+        activeChildCount: pool.length,
+        pan: wSum > 0 ? clamp(panSum / wSum, -1, 1) : 0,
+        vol: pool.length > 0 ? clamp(volSum / pool.length, 0, 1) : 0.85,
+        sendA: wSum > 0 ? clamp(sendSum / wSum, 0, 1) : 0,
+        y: wSum > 0 ? clamp(ySum / wSum, -HALF_H + 0.25, HALF_H - 0.25) : 0,
+        shape: "sphere",
+        sizeScale: clamp(avgSize * (1 + Math.min(0.45, Math.max(0, pool.length - 1) * 0.07)), 0.7, 2.4),
+        meter: maxMeter,
+        mute: pool.length > 0 && pool.every((c) => Boolean(c.mute)),
+        solo: pool.length > 0 && pool.every((c) => Boolean(c.solo)),
+        someSolo: pool.some((c) => Boolean(c.solo)),
+        locked: pool.length > 0 && pool.every((c) => Boolean(c.locked)),
+      });
+    }
+
+    // 3. Pistas sueltas (sin Bus ni Grupo Virtual) + Pista(s) REF siempre diferenciadas
+    const looseTracks = this.tracks.filter((t) => {
+      if (t.isGroup) return false;
+      if (t.isReference) return !t.hidden;
+      if (collapsedTrackIds.has(String(t.id))) return false;
+      return !this._isTrackVisiblyHidden(t);
+    });
+
+    return { nodes, looseTracks, collapsedTrackIds };
+  }
+
+  getMacroNodeById(macroId) {
+    if (!macroId) return null;
+    return this.getMacroNodes().nodes.find((n) => n.macroId === String(macroId)) || null;
+  }
+
+  getMacroChildTrackIds(macroId) {
+    const node = this.getMacroNodeById(macroId);
+    if (!node) return new Set();
+    return new Set(node.childTracks.map((t) => String(t.id)));
+  }
+
+  enterMacroBus(macroId) {
+    const node = this.getMacroNodeById(macroId);
+    if (!node) return false;
+    this.expandedMacroId = node.macroId;
+    if (this.viewMode !== "macro") {
+      this.viewMode = "macro";
+      this.lastSpatialViewMode = "macro";
+      this.emit("view-mode", "macro");
+    }
+    this.emit("macro-changed", this.expandedMacroId);
+    return true;
+  }
+
+  exitMacroDrillDown() {
+    if (this.expandedMacroId === null) return false;
+    this.expandedMacroId = null;
+    this.emit("macro-changed", null);
+    return true;
+  }
+
+  pruneMacroState() {
+    if (!this.expandedMacroId) return;
+    if (!this.getMacroNodeById(this.expandedMacroId)) {
+      this.expandedMacroId = null;
+      this.emit("macro-changed", null);
+    }
+  }
+
+  hasReferenceTracks() {
+    return this.tracks.some((t) => Boolean(t.isReference) && !t.isGroup);
+  }
+
+  clearAbRefState() {
+    if (!this.isAbRefActive && !this.abRefSavedState) return;
+    this.isAbRefActive = false;
+    this.abRefSavedState = null;
+    this.emit("ab-ref-changed", false);
+  }
+
+  toggleAbRefState() {
+    if (!this.isAbRefActive) {
+      const refs = this.tracks.filter((t) => Boolean(t.isReference) && !t.isGroup);
+      if (refs.length === 0) return { active: false, changes: [] };
+
+      this.abRefSavedState = this.tracks.map((t) => ({
+        id: String(t.id),
+        solo: Boolean(t.solo),
+        mute: Boolean(t.mute),
+      }));
+
+      const changes = [];
+      for (const t of this.tracks) {
+        const isRef = Boolean(t.isReference) && !t.isGroup;
+        const nextSolo = isRef;
+        const nextMute = isRef ? false : Boolean(t.mute);
+        if (Boolean(t.solo) !== nextSolo || Boolean(t.mute) !== nextMute) {
+          t.solo = nextSolo;
+          t.mute = nextMute;
+          changes.push({ trackId: t.id, solo: nextSolo, mute: nextMute });
+        }
+      }
+
+      this.isAbRefActive = true;
+      this.emit("ab-ref-changed", true);
+      this.emit("tracks");
+      return { active: true, changes };
+    }
+
+    const savedMap = new Map((this.abRefSavedState || []).map((s) => [String(s.id), s]));
+    const changes = [];
+    for (const t of this.tracks) {
+      const prev = savedMap.get(String(t.id));
+      const nextSolo = prev ? Boolean(prev.solo) : false;
+      const nextMute = prev ? Boolean(prev.mute) : Boolean(t.mute);
+      if (Boolean(t.solo) !== nextSolo || Boolean(t.mute) !== nextMute) {
+        t.solo = nextSolo;
+        t.mute = nextMute;
+        changes.push({ trackId: t.id, solo: nextSolo, mute: nextMute });
+      }
+    }
+
+    this.isAbRefActive = false;
+    this.abRefSavedState = null;
+    this.emit("ab-ref-changed", false);
+    this.emit("tracks");
+    return { active: false, changes };
   }
   setTrackReference(trackId, val, recordHistory = true) {
     const t = this.getTrackById(trackId);
@@ -643,8 +894,7 @@ class Store extends EventTarget {
       return unusedMeta.splice(idx, 1)[0];
     };
 
-    for (const t of tracks) {
-    if (t.isGroup || t.isReference || t.hidden || t._isSilentHidden) continue;
+    for (const t of this.tracks) {
       const meta = takeMatch(t);
       if (!meta) continue;
       if (meta.role && ROLES[meta.role]) t.role = meta.role;
@@ -657,7 +907,8 @@ class Store extends EventTarget {
       }
       t.hidden = Boolean(meta.hidden);
       t.locked = Boolean(meta.locked);
-      t.vGroupId = meta.vGroupId && validVGroups.has(meta.vGroupId) ? meta.vGroupId : null;
+      t.isReference = !t.isGroup && Boolean(meta.isReference);
+      t.vGroupId = !t.isGroup && meta.vGroupId && validVGroups.has(meta.vGroupId) ? meta.vGroupId : null;
     }
 
     if (data.banks && typeof data.banks === "object") {

@@ -24,10 +24,12 @@ export class HudUI {
     onOpenRemap,
     onTogglePresets,
     onImportMix,
+    onToggleAbRef,
   }){
     this.windowManager = windowManager;
     this.onOpenSettings = onOpenSettings;
     this.onOpenStartScreen = onOpenStartScreen;
+    this.onToggleAbRef = onToggleAbRef;
 
     this.statusDot = document.getElementById("status-dot");
     this.statusText = document.getElementById("status-text");
@@ -100,12 +102,34 @@ export class HudUI {
     this.btnSettings = document.getElementById("btn-settings");
 
     this.eqBanner = document.getElementById("eq-banner");
+    this.macroBreadcrumb = document.getElementById("macro-breadcrumb");
+    this.btnMacroBack = document.getElementById("btn-macro-back");
+    this.macroBreadcrumbTrail = document.getElementById("macro-breadcrumb-trail");
+    this.btnMacroGhosts = document.getElementById("btn-macro-ghosts");
+    this.btnAbRef = document.getElementById("btn-ab-ref");
+
     this.viewModeBtns = document.querySelectorAll("#view-mode-switch button[data-view]");
     this.viewModeBtns.forEach((btn) => {
       btn.addEventListener("click", () => {
         btn.blur();
         store.setViewMode(btn.dataset.view);
       });
+    });
+
+    this.btnMacroBack?.addEventListener("click", () => {
+      this.btnMacroBack.blur();
+      store.exitMacroDrillDown();
+    });
+
+    this.btnMacroGhosts?.addEventListener("click", () => {
+      this.btnMacroGhosts.blur();
+      store.updateSettings({ macroContextGhosts: !(store.settings.macroContextGhosts !== false) });
+    });
+
+    this.btnAbRef?.addEventListener("click", () => {
+      this.btnAbRef.blur();
+      if (this.onToggleAbRef) this.onToggleAbRef();
+      else store.emit("request-ab-ref-toggle");
     });
 
     this.btnAutoSize = document.getElementById("btn-auto-size");
@@ -344,17 +368,30 @@ export class HudUI {
     this._initBusySpinner();
     if (typeof store.on === "function") {
       store.on("busy-state", (info) => this.setBusyState(info?.busy, info?.label));
+      store.on("view-mode", () => this.syncViewModeUI());
+      store.on("macro-changed", () => this.syncMacroBreadcrumbUI());
+      store.on("ab-ref-changed", () => this.syncAbRefUI());
+      store.on("tracks-loaded", () => {
+        this.syncMacroBreadcrumbUI();
+        this.syncAbRefUI();
+      });
+      store.on("groups", () => {
+        this.syncMacroBreadcrumbUI();
+        this.syncAbRefUI();
+      });
+      store.on("track-changed", () => this.syncAbRefUI());
+      store.on("settings", () => this.syncMacroBreadcrumbUI());
     }
 
     this.syncSettingsUI();
     this.syncHistoryUI();
     this.syncViewModeUI();
+    this.syncAbRefUI();
     this.syncBanksUI();
     this.syncFlashUI();
     this.syncWindowsMenuUI();
     this.updateMasterMeter();
   }
-
   _ensureExtraLayerControls() {
     if (!this.layersPopover) return;
     const sampleLabel = this.layersPopover.querySelector("label.layer-toggle-item");
@@ -526,26 +563,70 @@ export class HudUI {
 
     if (store.viewMode !== "eq") {
       this.eqBanner.classList.add("hidden");
+    } else {
+      const topEl = document.querySelector(".hud-top");
+      if (topEl) {
+        this.eqBanner.style.top = `${topEl.offsetTop + topEl.offsetHeight + 8}px`;
+      }
+
+      this.eqBanner.classList.remove("hidden");
+      const item = store.getSelectedTracks()[0];
+      if (!item) {
+        this.eqBanner.className = "eq-banner warn";
+        this.eqBanner.textContent = "🎛️ EQ Window — Seleccioná una pista de la lista para ver/editar su EQ Eight";
+      } else if (!item.eq?.hasDevice) {
+        this.eqBanner.className = "eq-banner warn";
+        this.eqBanner.textContent = `⚠️ "${item.name}" no tiene EQ Eight en Ableton (agregalo y tocá ↻ o reseleccioná)`;
+      } else {
+        this.eqBanner.className = "eq-banner";
+        this.eqBanner.textContent = `🎛️ EQ Window: ${item.name} — Arrastrá X: Cut/Boost · Shift+Drag: Hz · Rueda: Q · Clic Der: On/Off`;
+      }
+    }
+
+    this.syncMacroBreadcrumbUI();
+  }
+
+  syncMacroBreadcrumbUI() {
+    if (!this.macroBreadcrumb) return;
+    const isMacroDrill = store.viewMode === "macro" && Boolean(store.expandedMacroId);
+    const node = isMacroDrill ? store.getMacroNodeById(store.expandedMacroId) : null;
+
+    if (!node) {
+      this.macroBreadcrumb.classList.add("hidden");
       return;
     }
 
     const topEl = document.querySelector(".hud-top");
     if (topEl) {
-      this.eqBanner.style.top = `${topEl.offsetTop + topEl.offsetHeight + 8}px`;
+      this.macroBreadcrumb.style.top = `${topEl.offsetTop + topEl.offsetHeight + 8}px`;
     }
+    this.macroBreadcrumb.style.display = "flex";
+    this.macroBreadcrumb.style.alignItems = "center";
+    this.macroBreadcrumb.style.gap = "10px";
+    this.macroBreadcrumb.classList.remove("hidden");
 
-    this.eqBanner.classList.remove("hidden");
-    const item = store.getSelectedTracks()[0];
-    if (!item) {
-      this.eqBanner.className = "eq-banner warn";
-      this.eqBanner.textContent = "🎛️ EQ Window — Seleccioná una pista de la lista para ver/editar su EQ Eight";
-    } else if (!item.eq?.hasDevice) {
-      this.eqBanner.className = "eq-banner warn";
-      this.eqBanner.textContent = `⚠️ "${item.name}" no tiene EQ Eight en Ableton (agregalo y tocá ↻ o reseleccioná)`;
-    } else {
-      this.eqBanner.className = "eq-banner";
-      this.eqBanner.textContent = `🎛️ EQ Window: ${item.name} — Arrastrá X: Cut/Boost · Shift+Drag: Hz · Rueda: Q · Clic Der: On/Off`;
+    const kindLabel = node.kind === "bus" ? "Bus" : "Grupo Virtual";
+    if (this.macroBreadcrumbTrail) {
+      this.macroBreadcrumbTrail.textContent = `Macro › ${node.name} (${node.activeChildCount}p · ${kindLabel}) · Esc para volver`;
     }
+    if (this.btnMacroGhosts) {
+      const ghostsOn = store.settings.macroContextGhosts !== false;
+      this.btnMacroGhosts.classList.toggle("active", ghostsOn);
+      this.btnMacroGhosts.textContent = ghostsOn ? "👻 Contexto: ON" : "👻 Contexto: OFF";
+    }
+  }
+
+  syncAbRefUI() {
+    if (!this.btnAbRef) return;
+    const hasRef = store.hasReferenceTracks();
+    const visible = hasRef || store.isAbRefActive;
+    this.btnAbRef.classList.toggle("hidden", !visible);
+    this.btnAbRef.classList.toggle("active", store.isAbRefActive);
+    this.btnAbRef.classList.toggle("dry-on", store.isAbRefActive);
+    this.btnAbRef.textContent = store.isAbRefActive ? "⇄ En Ref (volver)" : "⇄ A/B Ref";
+    this.btnAbRef.title = store.isAbRefActive
+      ? "Volver a tu mezcla restaurando los Solos y Mutes anteriores"
+      : "Escuchar pista de Referencia en Solo sin desarmar tus Solos/Mutes actuales";
   }
 
   setStatus(state, text) {

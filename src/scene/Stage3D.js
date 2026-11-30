@@ -48,6 +48,7 @@ export class Stage3D {
   constructor(viewportEl) {
     this.viewportEl = viewportEl;
     this.orbs = new Map();
+    this.virtualMacroOrbs = new Map();
     this.stageTextures = [];
     this._activeQuality = null;
     this._frameIntervalMs = 0;
@@ -106,8 +107,17 @@ export class Stage3D {
     this.applyQuality(store.settings.graphicsQuality || "balanced");
 
     store.on("settings", (s) => {
-      const nextQ = s?.graphicsQuality || "balanced";
-      if (nextQ !== this._activeQuality) this.applyQuality(nextQ);
+    const nextQ = s?.graphicsQuality || "balanced";
+    if (nextQ !== this._activeQuality) this.applyQuality(nextQ);
+    this.applyStageSettings();
+    });
+
+    store.on("view-mode", (mode) => this.applyViewMode(mode));
+    store.on("macro-changed", () => this.updateAllOrbs());
+    store.on("groups", () => this.updateAllOrbs());
+    store.on("track-changed", (t) => {
+      if (t) this.updateOrb(t);
+      else this.updateAllOrbs();
     });
 
     window.addEventListener("resize", () => this.resize());
@@ -139,9 +149,13 @@ export class Stage3D {
       }
     }
 
-    this.orbs.forEach((orb) => orb.applyQuality(key));
+    this._forEachOrb((orb) => orb.applyQuality(key));
     disposeUnusedOrbGeometryPools(key);
     this.resize();
+  }
+  _forEachOrb(fn) {
+    this.orbs.forEach(fn);
+    this.virtualMacroOrbs.forEach(fn);
   }
 
   // Genera textura procedural de nubes 90s estilo Silicon Graphics / The Art of Mixing
@@ -471,14 +485,14 @@ export class Stage3D {
     this.stageRefs.retroRoom.visible = Boolean(s.skyClouds);
     this.rebuildGrids(s);
 
-    this.orbs.forEach((orb) => orb.applySkin(s));
+    this._forEachOrb((orb) => orb.applySkin(s));
   }
 
   applyStageSettings() {
-    const isMix = store.viewMode === "mix";
-    this.stageRefs.floorLevels.visible = isMix && store.settings.showVolLevels;
-    this.stageRefs.freqBands.visible = isMix && store.settings.showFreqBands;
-    if (this.stageRefs.centerLine) this.stageRefs.centerLine.visible = isMix;
+    const isSpatial = store.viewMode === "mix" || store.viewMode === "macro";
+    this.stageRefs.floorLevels.visible = isSpatial && store.settings.showVolLevels;
+    this.stageRefs.freqBands.visible = isSpatial && store.settings.showFreqBands;
+    if (this.stageRefs.centerLine) this.stageRefs.centerLine.visible = isSpatial;
     this.updateAllOrbs();
   }
 
@@ -520,6 +534,12 @@ export class Stage3D {
     });
     this.orbs.clear();
 
+    this.virtualMacroOrbs.forEach((orb) => {
+      this.scene.remove(orb.group);
+      orb.dispose();
+    });
+    this.virtualMacroOrbs.clear();
+
     const skinScene = (SKINS[store.settings.skin] || SKINS.gibson_dark).scene;
     const qualityKey = this._activeQuality || store.settings.graphicsQuality || "balanced";
     store.tracks.forEach((item) => {
@@ -530,14 +550,196 @@ export class Stage3D {
     this.updateAllOrbs();
   }
 
+  syncMacroSceneState() {
+    if (store.viewMode !== "macro") {
+      this.orbs.forEach((orb) => orb.setMacroState(null));
+      this.virtualMacroOrbs.forEach((orb) => {
+        orb.setMacroState({ visible: false, isGhost: false, isMacro: true, childCount: 0 });
+      });
+      return;
+    }
+
+    const { nodes, looseTracks } = store.getMacroNodes();
+    const vgNodes = nodes.filter((n) => n.kind === "vgroup");
+    const activeVgIds = new Set(vgNodes.map((n) => n.macroId));
+
+    // Limpiar Macro-esferas virtuales eliminadas
+    for (const [macroId, vOrb] of this.virtualMacroOrbs.entries()) {
+      if (!activeVgIds.has(macroId)) {
+        this.scene.remove(vOrb.group);
+        vOrb.dispose();
+        this.virtualMacroOrbs.delete(macroId);
+      }
+    }
+
+    const skinScene = (SKINS[store.settings.skin] || SKINS.gibson_dark).scene;
+    const qualityKey = this._activeQuality || store.settings.graphicsQuality || "balanced";
+
+    // Sincronizar o crear Macro-esferas de Grupos Virtuales
+    for (const node of vgNodes) {
+      let vOrb = this.virtualMacroOrbs.get(node.macroId);
+      if (!vOrb) {
+        const virtualItem = {
+          id: node.macroId,
+          macroId: node.macroId,
+          vGroupId: node.id,
+          isMacroNode: true,
+          isVirtualMacro: true,
+          isGroup: false,
+          isReference: false,
+          name: node.name,
+          colorHex: node.colorHex,
+          role: node.role,
+          pan: node.pan,
+          vol: node.vol,
+          sendA: node.sendA,
+          y: node.y,
+          shape: "sphere",
+          sizeScale: node.sizeScale,
+          meter: node.meter,
+          smoothMeter: node.meter,
+          crestScale: 1.0,
+          mute: node.mute,
+          solo: node.solo,
+          locked: node.locked,
+          hidden: false,
+          childCount: node.activeChildCount,
+          childTracks: node.childTracks,
+        };
+        vOrb = new TrackOrb(virtualItem, skinScene, qualityKey);
+        this.scene.add(vOrb.group);
+        this.virtualMacroOrbs.set(node.macroId, vOrb);
+      } else {
+        const it = vOrb.item;
+        const colorChanged = it.colorHex !== node.colorHex;
+        it.name = node.name;
+        it.colorHex = node.colorHex;
+        it.role = node.role;
+        it.pan = node.pan;
+        it.vol = node.vol;
+        it.sendA = node.sendA;
+        it.y = node.y;
+        it.sizeScale = node.sizeScale;
+        it.meter = node.meter;
+        it.mute = node.mute;
+        it.solo = node.solo;
+        it.locked = node.locked;
+        it.childCount = node.activeChildCount;
+        it.childTracks = node.childTracks;
+        if (colorChanged) vOrb.updateColor(node.colorHex);
+      }
+    }
+
+    const expandedId = store.expandedMacroId;
+    if (!expandedId) {
+      // MACRO RAÍZ: Buses reales + Grupos Virtuales + Pistas sueltas / REF
+      const busNodeMap = new Map(nodes.filter((n) => n.kind === "bus").map((n) => [String(n.id), n]));
+      const looseSet = new Set(looseTracks.map((t) => String(t.id)));
+
+      this.orbs.forEach((orb, id) => {
+        const busNode = busNodeMap.get(String(id));
+        if (busNode) {
+          orb.setMacroState({
+            visible: true,
+            isGhost: false,
+            isMacro: true,
+            childCount: busNode.activeChildCount,
+          });
+        } else if (looseSet.has(String(id))) {
+          orb.setMacroState({
+            visible: true,
+            isGhost: false,
+            isMacro: false,
+            childCount: 0,
+          });
+        } else {
+          orb.setMacroState({
+            visible: false,
+            isGhost: false,
+            isMacro: false,
+            childCount: 0,
+          });
+        }
+      });
+
+      this.virtualMacroOrbs.forEach((vOrb) => {
+        vOrb.setMacroState({
+          visible: true,
+          isGhost: false,
+          isMacro: true,
+          childCount: vOrb.item.childCount,
+        });
+      });
+      return;
+    }
+
+    // DRILL-DOWN: solo pistas hijas del Stem expandido + fantasmas de contexto
+    const childIds = store.getMacroChildTrackIds(expandedId);
+    const showGhosts = store.settings.macroContextGhosts !== false;
+    const busNodeMap = new Map(nodes.filter((n) => n.kind === "bus").map((n) => [String(n.id), n]));
+
+    this.orbs.forEach((orb, id) => {
+      const sid = String(id);
+      const item = orb.item;
+      const hiddenOrEmpty = Boolean(item.hidden || (store.settings.hideEmptyTracks && item.isEmpty));
+
+      if (childIds.has(sid)) {
+        orb.setMacroState({
+          visible: !hiddenOrEmpty,
+          isGhost: false,
+          isMacro: false,
+          childCount: 0,
+        });
+      } else if (showGhosts && item.isGroup && expandedId !== `bus:${sid}`) {
+        const busNode = busNodeMap.get(sid);
+        orb.setMacroState({
+          visible: Boolean(busNode),
+          isGhost: true,
+          isMacro: true,
+          childCount: busNode?.activeChildCount || 0,
+        });
+      } else if (showGhosts && item.isReference && !item.hidden) {
+        orb.setMacroState({
+          visible: true,
+          isGhost: true,
+          isMacro: false,
+          childCount: 0,
+        });
+      } else {
+        orb.setMacroState({
+          visible: false,
+          isGhost: false,
+          isMacro: false,
+          childCount: 0,
+        });
+      }
+    });
+
+    this.virtualMacroOrbs.forEach((vOrb, macroId) => {
+      const isGhostVisible = showGhosts && macroId !== expandedId;
+      vOrb.setMacroState({
+        visible: isGhostVisible,
+        isGhost: isGhostVisible,
+        isMacro: true,
+        childCount: vOrb.item.childCount,
+      });
+    });
+  }
+
   updateOrb(item) {
-    const orb = this.orbs.get(item.id);
+    if (store.viewMode === "macro") {
+      this.syncMacroSceneState();
+    }
+    const orb = this.orbs.get(item.id) || this.virtualMacroOrbs.get(item.id);
     if (orb) orb.sync(this.camera);
+    if (store.viewMode === "macro") {
+      this.virtualMacroOrbs.forEach((vOrb) => vOrb.sync(this.camera));
+    }
     this.updateCluster();
   }
 
   rebuildOrbLabel(item) {
-    const orb = this.orbs.get(item.id);
+    const orb = this.orbs.get(item.id) || this.virtualMacroOrbs.get(item.id);
     if (orb) {
       orb.rebuildLabel();
       orb.sync(this.camera);
@@ -545,19 +747,21 @@ export class Stage3D {
   }
 
   updateOrbColor(item) {
-    const orb = this.orbs.get(item.id);
+    const orb = this.orbs.get(item.id) || this.virtualMacroOrbs.get(item.id);
     if (orb) orb.updateColor(item.colorHex);
   }
 
   updateAllOrbs() {
+    this.syncMacroSceneState();
     const anySolo = store.tracks.some((t) => t.solo);
-    this.orbs.forEach((orb) => orb.sync(this.camera, anySolo));
+    this._forEachOrb((orb) => orb.sync(this.camera, anySolo));
     this.updateCluster();
     if (store.viewMode === "eq") this.eqWindow.sync();
   }
 
   updateCluster() {
-    if (store.viewMode !== "mix") {
+    const isSpatial = store.viewMode === "mix" || store.viewMode === "macro";
+    if (!isSpatial) {
       this.clusterLines.visible = false;
       this.centroidMarker.visible = false;
       return;
@@ -566,7 +770,7 @@ export class Stage3D {
     const selOrbs = store
       .getSelectedTracks()
       .map((t) => this.orbs.get(t.id))
-      .filter((o) => o && o.group.visible);
+      .filter((o) => o && o.group.visible && !o.isGhost);
 
     if (selOrbs.length < 2) {
       this.clusterLines.visible = false;
@@ -598,7 +802,8 @@ export class Stage3D {
       this.collisionMarkers.remove(this.collisionMarkers.children[0]);
     }
 
-    if (store.viewMode !== "mix" || !store.settings.showCollisions || collisions.length === 0) {
+    const isSpatial = store.viewMode === "mix" || store.viewMode === "macro";
+    if (!isSpatial || !store.settings.showCollisions || collisions.length === 0) {
       this.collisionLines.visible = false;
       this.collisionMarkers.visible = false;
       return;
@@ -629,8 +834,8 @@ export class Stage3D {
 
   getPickableMeshes({ includeLocked = false } = {}) {
     const list = [];
-    this.orbs.forEach((orb) => {
-      if (orb.group.visible && (includeLocked || !orb.item.locked)) {
+    this._forEachOrb((orb) => {
+      if (orb.group.visible && !orb.isGhost && (includeLocked || !orb.item.locked)) {
         list.push(orb.mesh);
       }
     });
@@ -652,8 +857,8 @@ export class Stage3D {
     const positions = [];
     let maxRadius = 0.6;
     for (const item of items) {
-      const orb = this.orbs.get(item.id);
-      if (!orb || !orb.group.visible) continue;
+      const orb = this.orbs.get(item.id) || this.virtualMacroOrbs.get(item.id);
+      if (!orb || !orb.group.visible || orb.isGhost) continue;
       positions.push(orb.mesh.position.clone());
       maxRadius = Math.max(maxRadius, orb.mesh.scale.x || 0.6);
     }
@@ -686,7 +891,7 @@ export class Stage3D {
         pos: new THREE.Vector3(...v.pos),
         target: new THREE.Vector3(...v.target),
       };
-      store.setViewMode("mix");
+      store.setViewMode(store.lastSpatialViewMode || "mix");
       return;
     }
     this.camera.position.set(...v.pos);
@@ -740,7 +945,8 @@ export class Stage3D {
       const camMoved = this._lastCamPos.distanceToSquared(this.camera.position) > 1e-6;
       if (camMoved) this._lastCamPos.copy(this.camera.position);
 
-      if (store.viewMode === "mix") {
+      const isSpatial = store.viewMode === "mix" || store.viewMode === "macro";
+      if (isSpatial) {
         if (this.centroidMarker.visible) this.centroidMarker.rotation.y += 0.02;
 
         if (this.collisionMarkers.visible && this.collisionMarkers.children.length > 0) {
@@ -785,11 +991,25 @@ export class Stage3D {
 
           if (needsSync) {
             const orb = this.orbs.get(item.id);
-            if (orb && !item.hidden && !(item.isGroup && !store.showBuses)) {
+            if (orb && orb.group.visible) {
               orb.sync(this.camera, anySolo);
             }
           }
           if (item.meter > 0.01) anyMoving = true;
+        }
+
+        if (store.viewMode === "macro" && this.virtualMacroOrbs.size > 0) {
+          this.syncMacroSceneState();
+          this.virtualMacroOrbs.forEach((vOrb) => {
+            if (!vOrb.group.visible) return;
+            const it = vOrb.item;
+            if (!store.flashFreeze) {
+              it.smoothMeter += ((it.meter || 0) - (it.smoothMeter || 0)) * 0.25;
+            }
+            if (camMoved || (it.smoothMeter || 0) > 0.002 || (it.meter || 0) > 0.002 || vOrb.isGhost) {
+              vOrb.sync(this.camera, anySolo);
+            }
+          });
         }
 
         if (

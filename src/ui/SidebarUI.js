@@ -848,6 +848,74 @@ export class SidebarUI {
     this.colorTargetTrack = null;
   }
 
+  _getExpandableMacroForSelection() {
+    const sel = store.getSelectedTracks();
+    if (sel.length === 0) return null;
+
+    if (sel.length === 1 && sel[0].isGroup) {
+      return { macroId: `bus:${sel[0].id}`, name: sel[0].name };
+    }
+
+    const selIds = new Set(sel.map((t) => String(t.id)));
+    for (const vg of store.virtualGroups) {
+      const children = store.tracks.filter((t) => t.vGroupId === vg.id && !t.hidden && !t.isReference);
+      if (children.length > 0 && children.length === selIds.size && children.every((c) => selIds.has(String(c.id)))) {
+        return { macroId: `vg:${vg.id}`, name: vg.name };
+      }
+    }
+
+    for (const bus of store.tracks.filter((t) => t.isGroup)) {
+      const children = store.tracks.filter((t) => t.groupId === bus.id && !t.hidden && !t.isReference);
+      if (children.length > 0 && children.length === selIds.size && children.every((c) => selIds.has(String(c.id)))) {
+        return { macroId: `bus:${bus.id}`, name: bus.name };
+      }
+    }
+
+    return null;
+  }
+
+  _syncMacroExpandButton() {
+    const inspectorBody = document.querySelector("#inspector .section-body");
+    if (!inspectorBody) return;
+    if (!this.btnExpandMacroStem) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = "btn-expand-macro-stem";
+      btn.className = "mini-btn primary-soft hidden";
+      btn.style.width = "100%";
+      btn.style.marginTop = "7px";
+      btn.addEventListener("click", () => {
+        btn.blur();
+        const curMacroId = btn.dataset.macroId;
+        if (!curMacroId) return;
+        if (store.viewMode === "macro" && store.expandedMacroId === curMacroId) {
+          store.exitMacroDrillDown();
+        } else {
+          store.enterMacroBus(curMacroId);
+        }
+      });
+      inspectorBody.appendChild(btn);
+      this.btnExpandMacroStem = btn;
+    }
+
+    const match = this._getExpandableMacroForSelection();
+    const activeExpanded = store.viewMode === "macro" && store.expandedMacroId;
+    const targetId = match?.macroId || activeExpanded || "";
+
+    if (!targetId) {
+      this.btnExpandMacroStem.classList.add("hidden");
+      this.btnExpandMacroStem.dataset.macroId = "";
+      return;
+    }
+
+    const isHere = store.viewMode === "macro" && store.expandedMacroId === targetId;
+    this.btnExpandMacroStem.dataset.macroId = targetId;
+    this.btnExpandMacroStem.classList.remove("hidden");
+    this.btnExpandMacroStem.textContent = isHere
+      ? "← Volver a vista Macro"
+      : `🔍 Entrar / Expandir Stem (${match?.name || "Stem"})`;
+  }
+
   updateInspector() {
     const sel = store.getSelectedTracks();
     const unit = store.settings.volUnit;
@@ -876,6 +944,7 @@ export class SidebarUI {
       this.valSize.textContent = "1.00x";
       this.yReadonlyHint?.classList.add("hidden");
       this.eqTipBox.classList.add("hidden");
+      this._syncMacroExpandButton();
       return;
     }
 
@@ -954,6 +1023,7 @@ export class SidebarUI {
       } else {
         this.eqTipBox.classList.add("hidden");
       }
+      this._syncMacroExpandButton();
       return;
     }
 
@@ -1110,7 +1180,21 @@ export class SidebarUI {
     btnS.textContent = "S";
     btnS.addEventListener("click", (e) => { e.stopPropagation(); abletonService.setSolo(bus, !bus.solo, true); });
 
-    header.append(arrow, chk, sw, title, eqBadge, dynBadge, btnLock, btnM, btnS);
+    const busMacroId = `bus:${bus.id}`;
+    const isExpandedBus = store.viewMode === "macro" && store.expandedMacroId === busMacroId;
+    const btnExpand = document.createElement("button");
+    btnExpand.className = "icon-btn" + (isExpandedBus ? " active-toggle" : "");
+    btnExpand.textContent = isExpandedBus ? "⤡" : "⤢";
+    btnExpand.title = isExpandedBus
+      ? "Salir del Drill-Down (volver a vista Macro)"
+      : "Expandir Stem en Modo Macro (Drill-Down)";
+    btnExpand.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isExpandedBus) store.exitMacroDrillDown();
+      else store.enterMacroBus(busMacroId);
+    });
+
+    header.append(arrow, chk, sw, title, eqBadge, dynBadge, btnExpand, btnLock, btnM, btnS);
 
     if (store.showBuses) {
       const btnEye = document.createElement("button");
@@ -1344,7 +1428,22 @@ export class SidebarUI {
         this.renderTrackList();
       });
 
-      header.append(arrow, sw, title, btnDel);
+
+      const vgMacroId = `vg:${vg.id}`;
+      const isExpandedVg = store.viewMode === "macro" && store.expandedMacroId === vgMacroId;
+      const btnExpandVg = document.createElement("button");
+      btnExpandVg.className = "icon-btn" + (isExpandedVg ? " active-toggle" : "");
+      btnExpandVg.textContent = isExpandedVg ? "⤡" : "⤢";
+      btnExpandVg.title = isExpandedVg
+        ? "Salir del Drill-Down (volver a vista Macro)"
+        : "Expandir Grupo Virtual en Modo Macro (Drill-Down)";
+      btnExpandVg.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (isExpandedVg) store.exitMacroDrillDown();
+        else store.enterMacroBus(vgMacroId);
+      });
+
+      header.append(arrow, sw, title, btnExpandVg, btnDel);
       header.addEventListener("click", () => store.toggleCollapseGroup(vg.id));
       header.addEventListener("dragover", (e) => {
         if (!this.draggedTrackId) return;

@@ -96,24 +96,30 @@ export function makeTextSprite(text, textColor = "#ffffff", fontSize = 24, withB
 
 // Sprite estilo "The Art of Mixing" centrado sobre la cara frontal de la esfera:
 // renderiza SVG vectorial y/o tipografía limpia con contorno suave (sin caja negra)
-function drawLockBadge(ctx, cx, cy) {
+function drawCornerBadge(ctx, cx, cy, text, bg = "rgba(180, 83, 9, 0.94)", border = "#fde68a", textCol = "#ffffff") {
   ctx.save();
-  ctx.fillStyle = "rgba(180, 83, 9, 0.94)";
-  ctx.strokeStyle = "#fde68a";
+  ctx.font = "800 22px ui-sans-serif, system-ui, sans-serif";
+  const tw = ctx.measureText(text).width;
+  const w = Math.max(42, tw + 18);
+  const h = 34;
+  ctx.fillStyle = bg;
+  ctx.strokeStyle = border;
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.roundRect(cx - 22, cy - 18, 44, 36, 10);
+  ctx.roundRect(cx - w / 2, cy - h / 2, w, h, 10);
   ctx.fill();
   ctx.stroke();
-  ctx.font = "700 22px ui-sans-serif, system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = "#ffffff";
-  ctx.fillText("🔒", cx, cy + 1);
+  ctx.fillStyle = textCol;
+  ctx.fillText(text, cx, cy + 1);
   ctx.restore();
 }
 
-function drawOrbFaceCanvas(canvas, { iconImg, name, showIcons, showNames, locked, skinKey }) {
+function drawOrbFaceCanvas(
+  canvas,
+  { iconImg, name, showIcons, showNames, locked, isMacro, childCount, isReference, skinKey }
+) {
   const ctx = canvas.getContext("2d");
   const w = canvas.width;
   const h = canvas.height;
@@ -144,7 +150,7 @@ function drawOrbFaceCanvas(canvas, { iconImg, name, showIcons, showNames, locked
     ctx.shadowBlur = 0;
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 0;
-    ctx.fillStyle = isWinamp ? "#c8ffd4" : "#ffffff";
+    ctx.fillStyle = isWinamp ? "#c8ffd4" : isReference ? "#fde68a" : "#ffffff";
     ctx.fillText(txt, x, y, maxW);
   };
 
@@ -159,21 +165,38 @@ function drawOrbFaceCanvas(canvas, { iconImg, name, showIcons, showNames, locked
     ctx.restore();
   };
 
-  const labelTxt = String(name || "").trim();
+  const rawName = String(name || "").trim();
+  const macroSuffix = isMacro && childCount > 0 ? ` (${childCount})` : "";
+  const labelTxt = isReference ? `REF · ${rawName}` : `${rawName}${macroSuffix}`;
 
   if (showIcons && !showNames) {
     drawVectorIcon(w / 2, h / 2, Math.min(w, h) * 0.68);
-    if (locked) drawLockBadge(ctx, w - 34, 30);
+    if (locked) drawCornerBadge(ctx, w - 34, 30, "🔒");
+    else if (isReference) drawCornerBadge(ctx, w - 44, 30, "REF", "rgba(180, 83, 9, 0.94)", "#fbbf24");
+    else if (isMacro && childCount > 0) drawCornerBadge(ctx, w - 38, 30, `${childCount}`, "rgba(15, 23, 42, 0.9)", "#60a5fa");
   } else if (!showIcons && showNames) {
     drawCleanText((locked ? "🔒 " : "") + labelTxt, w / 2, h / 2, w - 32, 54);
   } else if (showIcons && showNames) {
     drawVectorIcon(w / 2, h * 0.36, 104);
     drawCleanText(labelTxt, w / 2, h * 0.77, w - 32, 42);
-    if (locked) drawLockBadge(ctx, w / 2 + 78, 34);
+    if (locked) drawCornerBadge(ctx, w / 2 + 78, 34, "🔒");
+    else if (isReference) drawCornerBadge(ctx, w / 2 + 86, 34, "REF", "rgba(180, 83, 9, 0.94)", "#fbbf24");
+    else if (isMacro && childCount > 0) drawCornerBadge(ctx, w / 2 + 82, 34, `${childCount}p`, "rgba(15, 23, 42, 0.9)", "#60a5fa");
   }
 }
 
-function createOrbFaceSprite({ iconKey, skinKey, name, showIcons, showNames, locked, isStillCurrent }) {
+function createOrbFaceSprite({
+  iconKey,
+  skinKey,
+  name,
+  showIcons,
+  showNames,
+  locked,
+  isMacro,
+  childCount,
+  isReference,
+  isStillCurrent,
+}) {
   const iconOnly = showIcons && !showNames;
   const textOnly = !showIcons && showNames;
 
@@ -181,7 +204,17 @@ function createOrbFaceSprite({ iconKey, skinKey, name, showIcons, showNames, loc
   canvas.width = iconOnly ? 256 : 512;
   canvas.height = iconOnly ? 256 : textOnly ? 160 : 240;
 
-  drawOrbFaceCanvas(canvas, { iconImg: null, name, showIcons, showNames, locked, skinKey });
+  drawOrbFaceCanvas(canvas, {
+    iconImg: null,
+    name,
+    showIcons,
+    showNames,
+    locked,
+    isMacro,
+    childCount,
+    isReference,
+    skinKey,
+  });
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -201,7 +234,17 @@ function createOrbFaceSprite({ iconKey, skinKey, name, showIcons, showNames, loc
   if (showIcons) {
     loadRoleIconImage(iconKey, skinKey).then((img) => {
       if (typeof isStillCurrent === "function" && !isStillCurrent(sprite)) return;
-      drawOrbFaceCanvas(canvas, { iconImg: img, name, showIcons, showNames, locked, skinKey });
+      drawOrbFaceCanvas(canvas, {
+        iconImg: img,
+        name,
+        showIcons,
+        showNames,
+        locked,
+        isMacro,
+        childCount,
+        isReference,
+        skinKey,
+      });
       tex.needsUpdate = true;
     }).catch(() => {});
   }
@@ -216,6 +259,8 @@ export class TrackOrb {
     this._lastDropX = NaN;
     this._lastDropY = NaN;
     this._lastDropZ = NaN;
+    this._macroState = null; // null en Mix 3D, o { visible, isGhost, isMacro, childCount } en Macro
+    this.isGhost = false;
 
     const geos = getSharedOrbGeos(qualityKey);
     const revGeos = getSharedReverbGeos();
@@ -252,16 +297,25 @@ export class TrackOrb {
     this.reverbCube.visible = false;
     this.group.add(this.reverbCube);
 
-    // Anillo orbital para Group Buses de Ableton
+    // Anillo orbital para Group Buses de Ableton y Grupos Virtuales Macro
     this.busOrbit = null;
-    if (item.isGroup) {
+    if (item.isGroup || item.isVirtualMacro) {
       this.busOrbit = new THREE.Mesh(
         geos.busOrbit,
-        new THREE.MeshBasicMaterial({ color: item.colorHex, transparent: true, opacity: 0.8 })
+        new THREE.MeshBasicMaterial({ color: item.colorHex, transparent: true, opacity: 0.8, depthWrite: false })
       );
       this.busOrbit.rotation.x = Math.PI / 2.4;
       this.group.add(this.busOrbit);
     }
+
+    // Aro ámbar distintivo para pista de Referencia (REF)
+    this.refRing = new THREE.Mesh(
+      geos.busOrbit,
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.82, depthWrite: false })
+    );
+    this.refRing.rotation.x = -Math.PI / 2.6;
+    this.refRing.visible = false;
+    this.group.add(this.refRing);
 
     // Referencia visual 3D clara para pistas bloqueadas (🔒): halo frontal + jaula de bandas ámbar cruzadas
     const lockMat = new THREE.MeshBasicMaterial({
@@ -335,6 +389,11 @@ export class TrackOrb {
     this.rebuildLabel();
   }
 
+  setMacroState(state = null) {
+    this._macroState = state;
+    this.isGhost = Boolean(state?.isGhost);
+  }
+
   applyQuality(qualityKey = "balanced") {
     const geos = getSharedOrbGeos(qualityKey);
     this.mesh.geometry = geos.sphere;
@@ -344,6 +403,7 @@ export class TrackOrb {
     this.lockCageA.geometry = geos.lockCage;
     this.lockCageB.geometry = geos.lockCage;
     this.carveRing.geometry = geos.carveRing;
+    this.refRing.geometry = geos.busOrbit;
     if (this.busOrbit) this.busOrbit.geometry = geos.busOrbit;
   }
 
@@ -351,8 +411,11 @@ export class TrackOrb {
     const showIcons = store.settings.showTrackIcons !== false;
     const showNames = store.settings.showTrackNames !== false;
     const skinKey = store.settings.skin || "gibson_dark";
-    const iconKey = getRoleIconKey(this.item.role, this.item.isGroup);
-    const nextKey = `${skinKey}|${showIcons ? 1 : 0}|${showNames ? 1 : 0}|${iconKey}|${this.item.locked ? 1 : 0}|${this.item.isGroup ? 1 : 0}|${this.item.name}`;
+    const iconKey = getRoleIconKey(this.item.role, this.item.isGroup || this.item.isVirtualMacro);
+    const isMacro = Boolean(this._macroState?.isMacro);
+    const childCount = Number(this._macroState?.childCount || this.item.childCount || 0);
+    const isRef = Boolean(this.item.isReference);
+    const nextKey = `${skinKey}|${showIcons ? 1 : 0}|${showNames ? 1 : 0}|${iconKey}|${this.item.locked ? 1 : 0}|${isMacro ? 1 : 0}|${childCount}|${isRef ? 1 : 0}|${this.item.name}`;
 
     if (this._lastLabelKey === nextKey && (this.label || (!showIcons && !showNames))) return;
     this._lastLabelKey = nextKey;
@@ -373,6 +436,9 @@ export class TrackOrb {
       showIcons,
       showNames,
       locked: this.item.locked,
+      isMacro,
+      childCount,
+      isReference: isRef,
       isStillCurrent: (sp) => this.label === sp,
     });
     this.group.add(this.label);
@@ -419,8 +485,18 @@ export class TrackOrb {
   sync(camera, anySoloOverride = null) {
     const item = this.item;
     const { settings } = store;
-    const hiddenAsEmpty = Boolean(settings.hideEmptyTracks && item.isEmpty);
-    const baseVisible = store.viewMode === "mix" && !item.hidden && !hiddenAsEmpty && !(item.isGroup && !store.showBuses);
+    const isMacroMode = store.viewMode === "macro";
+    const macroState = isMacroMode ? this._macroState : null;
+    this.isGhost = Boolean(isMacroMode && macroState?.isGhost);
+
+    let baseVisible;
+    if (isMacroMode) {
+      baseVisible = Boolean(macroState?.visible);
+    } else {
+      const hiddenAsEmpty = Boolean(settings.hideEmptyTracks && item.isEmpty);
+      baseVisible = store.viewMode === "mix" && !item.hidden && !hiddenAsEmpty && !(item.isGroup && !store.showBuses);
+    }
+
     if (!baseVisible) {
       this.group.visible = false;
       item._isSilentHidden = false;
@@ -428,16 +504,15 @@ export class TrackOrb {
     }
 
     const now = performance.now();
-    const isSelected = store.selectedIds.has(item.id);
+    const isSelected = !this.isGhost && store.selectedIds.has(item.id);
     const isPlaying = Boolean(store.isPlaying);
 
-    // Auto-ocultar / desvanecer pistas sin clip activo ni señal musical durante Play
-    if (settings.autoFadeSilent && isPlaying) {
+    // Auto-ocultar / desvanecer pistas sin clip activo ni señal musical durante Play (nunca aplica a fantasmas ni REF)
+    if (settings.autoFadeSilent && isPlaying && !this.isGhost && !item.isReference && !item.isVirtualMacro) {
       if (!this._wasPlaying) {
         this._lastAudibleAt = now - 1150;
       }
 
-      // 1) Si tiene clips en Arrangement y no está monitoreando en vivo (In o Auto+Arm), chequear timeline primero
       const hasArrClips = Array.isArray(item.clipRanges) && item.clipRanges.length > 0;
       const hasSessionClip = (item.playingSlotIndex ?? -1) >= 0;
       const isLiveMonitoring =
@@ -453,10 +528,8 @@ export class TrackOrb {
         this._lastAudibleAt = now;
         this._silenceVis = Math.min(1, this._silenceVis + (1 - this._silenceVis) * 0.40 + 0.06);
       } else if (!inTimelineClip) {
-        // Fuera de todo clip del Arrangement: desvanecimiento rápido (~0.2 s) sin mirar noise floor de amplis
         this._silenceVis = Math.max(0, this._silenceVis - 0.09);
       } else {
-        // Dentro de un clip (o pista ruteada en In como EZDrummer): gate real en dBFS (> -38 dBFS)
         const meterDb = abletonMeterToDb(Math.max(item.meter || 0, item.smoothMeter || 0));
         const hasAudio = Number.isFinite(meterDb) && meterDb > SILENCE_GATE_DB;
         if (hasAudio) {
@@ -486,7 +559,6 @@ export class TrackOrb {
     item._isSilentHidden = false;
     this.group.visible = true;
 
-    // Mantener etiqueta/icono sincronizado con settings, rol, nombre o bloqueo
     this.rebuildLabel();
 
     const rawX = panToX(item.pan);
@@ -495,10 +567,9 @@ export class TrackOrb {
 
     const anySolo = anySoloOverride !== null ? anySoloOverride : store.tracks.some((t) => t.solo);
     const isSilent = item.mute || (anySolo && !item.solo);
-    const pulse = 1 + (isSilent ? 0 : item.smoothMeter * 0.22);
+    const pulse = this.isGhost ? 1 : 1 + (isSilent ? 0 : (item.smoothMeter || 0) * 0.22);
     const fadeScale = 0.78 + 0.22 * silenceFade;
 
-    // Forma Esfera vs Elipsoide Stereo/Fattening (Visual 29, p. 52), contenido a escala realista
     let rx = baseR * pulse * fadeScale;
     let ry = baseR * pulse * fadeScale;
     let rz = baseR * pulse * fadeScale;
@@ -508,7 +579,6 @@ export class TrackOrb {
       rz = baseR * 0.68 * pulse * fadeScale;
     }
 
-    // Contención limpia dentro de la caja wireframe (sin atravesar paredes, piso ni techo)
     const padX = Math.min(rx, HALF_W * 0.65);
     const padY = Math.min(ry, HALF_H * 0.72);
     const padZ = Math.min(rz, HALF_D * 0.65);
@@ -519,7 +589,42 @@ export class TrackOrb {
     this.mesh.position.set(x, y, z);
     this.mesh.scale.set(rx, ry, rz);
 
-    // Cubo translúcido de Reverb (Visual 36 / 100), contenido dentro de la caja
+    // Fantasma de contexto no interactivo (Drill-Down)
+    if (this.isGhost) {
+      this.mesh.material.wireframe = false;
+      this.mesh.material.depthWrite = false;
+      this.mesh.material.opacity = 0.14;
+      this.mesh.material.emissiveIntensity = 0.08;
+      this.reverbCube.visible = false;
+      this.lockRing.visible = false;
+      this.lockCageA.visible = false;
+      this.lockCageB.visible = false;
+      this.carveRing.visible = false;
+      this.dropLine.visible = false;
+      this.shadowDisc.visible = false;
+      this.ring.visible = false;
+      this.refRing.visible = Boolean(item.isReference);
+      if (this.refRing.visible) {
+        this.refRing.position.set(x, y, z);
+        this.refRing.scale.setScalar(baseR);
+        this.refRing.material.opacity = 0.28;
+      }
+      if (this.busOrbit) {
+        this.busOrbit.visible = true;
+        this.busOrbit.position.set(x, y, z);
+        this.busOrbit.scale.setScalar(baseR);
+        this.busOrbit.material.opacity = 0.22;
+      }
+      if (this.label) {
+        this._syncLabelTransform(camera, x, y, z, rx, ry, rz);
+        this.label.material.opacity = 0.36;
+      }
+      return;
+    }
+
+    this.mesh.material.depthWrite = true;
+
+    // Cubo translúcido de Reverb
     const showRev = settings.showReverbCubes && item.sendA > 0.04 && !isSilent;
     this.reverbCube.visible = showRev;
     if (showRev) {
@@ -537,9 +642,17 @@ export class TrackOrb {
     }
 
     if (this.busOrbit) {
+      this.busOrbit.visible = true;
       this.busOrbit.position.set(x, y, z);
       this.busOrbit.scale.setScalar(baseR * pulse * fadeScale);
       this.busOrbit.material.opacity = (isSilent ? 0.15 : 0.85) * silenceFade;
+    }
+
+    this.refRing.visible = Boolean(item.isReference);
+    if (this.refRing.visible) {
+      this.refRing.position.set(x, y, z);
+      this.refRing.scale.setScalar(baseR * pulse * fadeScale * 1.03);
+      this.refRing.material.opacity = (isSilent ? 0.22 : 0.82) * silenceFade;
     }
 
     this.lockRing.visible = item.locked;
@@ -558,7 +671,6 @@ export class TrackOrb {
       this.lockCageA.material.opacity = 0.72 * silenceFade;
     }
 
-    // Reflejo visual 3D de Priorizar (pulso cian/menta al recortar + aro discreto persistente)
     const carveAge = item._lastCarve ? now - item._lastCarve.at : Infinity;
     const isFreshCarve = carveAge >= 0 && carveAge < 2200;
     const hasActiveCarve =
@@ -583,7 +695,6 @@ export class TrackOrb {
       }
     }
 
-    // Drop line, aro guía y sombra en el piso (solo sube buffer GPU si cambió la posición)
     const showShadows = settings.showFloorShadows !== false && settings.graphicsQuality !== "performance";
     const showGuides = settings.showDropLines !== false;
 
@@ -616,56 +727,56 @@ export class TrackOrb {
     }
 
     if (this.label) {
-      // Posicionar centrado sobre la cara frontal del elipsoide mirando hacia la cámara
-      let dx = 0;
-      let dy = 0;
-      let dz = 1;
-      if (camera) {
-        dx = camera.position.x - x;
-        dy = camera.position.y - y;
-        dz = camera.position.z - z;
-        const len = Math.hypot(dx, dy, dz);
-        if (len > 1e-4) {
-          dx /= len;
-          dy /= len;
-          dz /= len;
-        }
-      }
-
-      const safeRx = Math.max(0.12, rx);
-      const safeRy = Math.max(0.12, ry);
-      const safeRz = Math.max(0.12, rz);
-      const invEllip = Math.sqrt((dx / safeRx) ** 2 + (dy / safeRy) ** 2 + (dz / safeRz) ** 2);
-      const surfaceDist = invEllip > 1e-4 ? 1 / invEllip : safeRx;
-      const frontOffset = surfaceDist + 0.08;
-
-      this.label.position.set(x + dx * frontOffset, y + dy * frontOffset, z + dz * frontOffset);
-
-      // Escalar proporcionalmente a la esfera/elipsoide con mínimos legibles
-      const mode = this.label.userData._mode;
-      const aspect = this.label.userData._aspect || 1;
-      if (mode === "icon") {
-        const s = clamp(Math.min(rx, ry) * 1.18, 0.48, 1.45);
-        this.label.scale.set(s, s, 1);
-      } else if (mode === "text") {
-        const w = clamp(rx * 1.95, 1.25, 2.85);
-        this.label.scale.set(w, w / aspect, 1);
-      } else {
-        const w = clamp(Math.min(rx * 1.85, ry * 2.4), 1.15, 2.55);
-        this.label.scale.set(w, w / aspect, 1);
-      }
-
+      this._syncLabelTransform(camera, x, y, z, rx, ry, rz);
       this.label.material.opacity = (isSilent ? 0.30 : 1.0) * silenceFade;
     }
 
-    // Estados visuales Mute / Solo / Selección / Recorte / Silencio
-    this.mesh.material.wireframe = item.mute;
+    this.mesh.material.wireframe = Boolean(item.mute);
     this.mesh.material.opacity = (item.mute ? 0.24 : isSilent ? 0.18 : 0.88) * silenceFade;
     this.dropLine.material.opacity = (isSilent ? 0.07 : (isSelected ? 0.72 : 0.35)) * silenceFade;
     this.ring.material.opacity = (isSilent ? 0.12 : (isSelected ? 0.9 : 0.55)) * silenceFade;
 
     const baseGlow = item.solo ? 0.78 : (isSelected ? 0.58 : (item.locked ? 0.12 : 0.20));
-    this.mesh.material.emissiveIntensity = isSilent ? 0.05 : baseGlow + item.smoothMeter * 0.42 + carveFlashBoost;
+    this.mesh.material.emissiveIntensity = isSilent ? 0.05 : baseGlow + (item.smoothMeter || 0) * 0.42 + carveFlashBoost;
+  }
+
+  _syncLabelTransform(camera, x, y, z, rx, ry, rz) {
+    let dx = 0;
+    let dy = 0;
+    let dz = 1;
+    if (camera) {
+      dx = camera.position.x - x;
+      dy = camera.position.y - y;
+      dz = camera.position.z - z;
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-4) {
+        dx /= len;
+        dy /= len;
+        dz /= len;
+      }
+    }
+
+    const safeRx = Math.max(0.12, rx);
+    const safeRy = Math.max(0.12, ry);
+    const safeRz = Math.max(0.12, rz);
+    const invEllip = Math.sqrt((dx / safeRx) ** 2 + (dy / safeRy) ** 2 + (dz / safeRz) ** 2);
+    const surfaceDist = invEllip > 1e-4 ? 1 / invEllip : safeRx;
+    const frontOffset = surfaceDist + 0.08;
+
+    this.label.position.set(x + dx * frontOffset, y + dy * frontOffset, z + dz * frontOffset);
+
+    const mode = this.label.userData._mode;
+    const aspect = this.label.userData._aspect || 1;
+    if (mode === "icon") {
+      const s = clamp(Math.min(rx, ry) * 1.18, 0.48, 1.45);
+      this.label.scale.set(s, s, 1);
+    } else if (mode === "text") {
+      const w = clamp(rx * 1.95, 1.25, 2.85);
+      this.label.scale.set(w, w / aspect, 1);
+    } else {
+      const w = clamp(Math.min(rx * 1.85, ry * 2.4), 1.15, 2.55);
+      this.label.scale.set(w, w / aspect, 1);
+    }
   }
 
   // Libera únicamente materiales/buffers exclusivos de esta pista (nunca las geometrías compartidas)
@@ -680,6 +791,7 @@ export class TrackOrb {
     this.lockRing.material.dispose();
     this.carveRing.material.dispose();
     this.lockCageA.material.dispose();
+    this.refRing.material.dispose();
     if (this.busOrbit) {
       this.busOrbit.material.dispose();
     }
