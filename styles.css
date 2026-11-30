@@ -2402,3 +2402,167 @@ body[data-skin="youtube_2010s"] .timeline-playhead {
   background: #cc181e;
   box-shadow: none;
 }
+
+/* =========================================================================
+   v0.0.92: REMAPEAR PISTAS & PISTA DE REFERENCIA (REF)
+   ========================================================================= */
+.ref-badge {
+  flex-shrink: 0;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.65);
+}
+.track-item.is-reference {
+  border-left: 2px dashed #f59e0b;
+  background: color-mix(in srgb, var(--bg-card) 86%, #f59e0b 14%);
+}
+
+.remap-modal-card {
+  width: min(860px, 95vw);
+  max-height: 90vh;
+}
+.remap-modal-body {
+  gap: 10px;
+}
+.remap-toolbar {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  align-items: end;
+}
+@media (max-width: 680px) {
+  .remap-toolbar { grid-template-columns: 1fr; }
+}
+.remap-toolbar-field { display: flex; flex-direction: column; gap: 3px; }
+.remap-toolbar-field label { font-size: 11px; font-weight: 700; color: var(--text-muted); }
+.remap-toolbar-actions { display: flex; gap: 6px; align-items: center; }
+
+.remap-filter-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.remap-table-wrap {
+  max-height: 330px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-app);
+}
+.remap-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.remap-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-card);
+  color: var(--text-muted);
+  text-align: left;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-strong);
+}
+.remap-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.remap-table tr:last-child td { border-bottom: none; }
+.remap-row-changed { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.remap-row-ref { background: rgba(245, 158, 11, 0.09); }
+
+.remap-track-main { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.remap-track-name { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remap-track-meta { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
+.remap-tag {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.remap-select { width: 100%; min-width: 120px; padding: 3px 6px; font-size: 11px; }
+.remap-info-cell { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+.remap-suggest-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-card));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.remap-mode-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.remap-mode-title { font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.remap-radio-row, .remap-color-opt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.remap-color-opt {
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+/* Overrides de skins para Remap & REF */
+body[data-skin="gibson_90s"] .remap-table-wrap,
+body[data-skin="gibson_90s"] .remap-mode-box,
+body[data-skin="macintosh_classic"] .remap-table-wrap,
+body[data-skin="macintosh_classic"] .remap-mode-box {
+  background: #ffffff;
+  color: #111111;
+  border-color: #404040;
+  border-radius: 0;
+}
+body[data-skin="gibson_90s"] .remap-table th,
+body[data-skin="macintosh_classic"] .remap-table th {
+  background: #dfdfdf;
+  color: #111111;
+}
+body[data-skin="gibson_90s"] .ref-badge,
+body[data-skin="macintosh_classic"] .ref-badge {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #92400e;
+}
+body[data-skin="youtube_2010s"] .remap-table-wrap,
+body[data-skin="youtube_2010s"] .remap-mode-box {
+  background: #ffffff;
+  color: #222222;
+  border-color: #cccccc;
+  border-radius: 2px;
+}
+body[data-skin="youtube_2010s"] .remap-table th {
+  background: #f1f1f1;
+  color: #222222;
+}
+body[data-skin="youtube_2010s"] .ref-badge {
+  background: #fff3cd;
+  color: #92400e;
+  border-color: #d97706;
+}

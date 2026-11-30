@@ -36,7 +36,7 @@ export function formatPan(pan) {
   return pan < 0 ? `${Math.round(-pan * 50)}L` : `${Math.round(pan * 50)}R`;
 }
 
-export const APP_VERSION = "0.0.91";
+export const APP_VERSION = "0.0.92";
 
 const SETTINGS_KEY = "owls3d_settings_v3";
 const SESSIONS_INDEX_KEY = "owls3d_sessions_index_v1";
@@ -301,6 +301,19 @@ class Store extends EventTarget {
     else this.selectedIds.add(sid);
     this.emit("selection");
   }
+  setTrackReference(trackId, val, recordHistory = true) {
+    const t = this.getTrackById(trackId);
+    if (!t || t.isGroup) return false;
+    const next = Boolean(val);
+    if (Boolean(t.isReference) === next) return false;
+    if (recordHistory) this.pushHistory(this.captureSnapshot());
+    t.isReference = next;
+    this.scheduleSessionSave();
+    this.emit("track-changed", t);
+    this.emit("groups");
+    this.emit("request-mix-analysis");
+    return true;
+  }
 
   captureSnapshot() {
     return {
@@ -322,6 +335,7 @@ class Store extends EventTarget {
         sizeScale: t.sizeScale ?? 1.0,
         hidden: t.hidden,
         locked: t.locked,
+        isReference: Boolean(t.isReference),
         vGroupId: t.vGroupId,
         eqBands: t.eq?.bound
           ? t.eq.bands.map((b) => ({
@@ -418,18 +432,22 @@ class Store extends EventTarget {
     return {
       reverb: baseSnap.reverb,
       virtualGroups: baseSnap.virtualGroups,
-      tracks: baseSnap.tracks.map((t) => ({
-        ...t,
-        pan: 0,
-        vol: 0.85, // 0.0 dB neutro de Ableton Live
-        sendA: 0,
-        y: ROLES[t.role]?.defaultY ?? 0,
-        shape: "sphere",
-        sizeScale: 1.0,
-        eqBands: Array.isArray(t.eqBands)
-          ? t.eqBands.map((b) => ({ ...b, on: false }))
-          : null,
-      })),
+      tracks: baseSnap.tracks.map((t) =>
+        t.isReference
+          ? { ...t }
+          : {
+              ...t,
+              pan: 0,
+              vol: 0.85, // 0.0 dB neutro de Ableton Live
+              sendA: 0,
+              y: ROLES[t.role]?.defaultY ?? 0,
+              shape: "sphere",
+              sizeScale: 1.0,
+              eqBands: Array.isArray(t.eqBands)
+                ? t.eqBands.map((b) => ({ ...b, on: false }))
+                : null,
+            }
+      ),
     };
   }
 
@@ -569,6 +587,7 @@ class Store extends EventTarget {
         sizeScale: t.sizeScale ?? 1.0,
         hidden: Boolean(t.hidden),
         locked: Boolean(t.locked),
+        isReference: Boolean(t.isReference),
         vGroupId: t.vGroupId || null,
       })),
     };
@@ -624,7 +643,8 @@ class Store extends EventTarget {
       return unusedMeta.splice(idx, 1)[0];
     };
 
-    for (const t of this.tracks) {
+    for (const t of tracks) {
+    if (t.isGroup || t.isReference || t.hidden || t._isSilentHidden) continue;
       const meta = takeMatch(t);
       if (!meta) continue;
       if (meta.role && ROLES[meta.role]) t.role = meta.role;

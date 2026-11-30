@@ -20,9 +20,11 @@ export class HudUI {
     onCamera,
     onOpenSettings,
     onOpenStartScreen,
+    onOpenNewProject,
+    onOpenRemap,
     onTogglePresets,
     onImportMix,
-  }) {
+  }){
     this.windowManager = windowManager;
     this.onOpenSettings = onOpenSettings;
     this.onOpenStartScreen = onOpenStartScreen;
@@ -43,6 +45,8 @@ export class HudUI {
     this.recentProfilesList = document.getElementById("recent-profiles-list");
     this.btnMenuRescan = document.getElementById("btn-menu-rescan");
     this.btnMenuStartscreen = document.getElementById("btn-menu-startscreen");
+    this.btnMenuNewTemplate = document.getElementById("btn-menu-new-template");
+    this.btnMenuRemap = document.getElementById("btn-menu-remap");
 
     // Menú Edición
     this.editDropdown = document.getElementById("edit-dropdown");
@@ -144,6 +148,15 @@ export class HudUI {
     this.btnMenuStartscreen?.addEventListener("click", () => {
       this.closePopovers();
       this.onOpenStartScreen?.();
+    });
+
+    this.btnMenuNewTemplate?.addEventListener("click", () => {
+      this.closePopovers();
+      onOpenNewProject?.();
+    });
+    this.btnMenuRemap?.addEventListener("click", () => {
+      this.closePopovers();
+      onOpenRemap?.();
     });
 
     // Acciones Edición
@@ -643,4 +656,4 @@ export class HudUI {
     this.btnToggleSidebar.classList.toggle("active", hidden);
     window.dispatchEvent(new Event("resize"));
   }
-}
+};

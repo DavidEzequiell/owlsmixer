@@ -207,58 +207,67 @@ export function getGibsonQuickEqForRole(role) {
   });
 }
 
-// Calcula cuánto desplaza el EQ Eight el centro tonal en el Eje Y del Mix 3D (-1.1 .. +1.1)
-export function computeEqYShift(bands) {
+// Calcula cuánto desplaza el EQ el centro tonal en el Eje Y del Mix 3D (-0.85 .. +0.85)
+export function computeEqYShift(bands, { excludeBandIndex = -1, baseY = 0 } = {}) {
   if (!Array.isArray(bands)) return 0;
   let shift = 0;
 
-  for (const b of bands) {
-    if (!b.on) continue;
+  // Amortigua el empuje vertical de HPF/LPF en roles que ya viven arriba o abajo en el cuadro
+  const highRoleDamp = baseY > 0.4 ? clamp(1 - (baseY - 0.4) / 2.2, 0.25, 1) : 1;
+  const lowRoleDamp = baseY < -0.4 ? clamp(1 - (-0.4 - baseY) / 2.2, 0.25, 1) : 1;
+
+  for (let i = 0; i < bands.length; i++) {
+    if (i === excludeBandIndex) continue;
+    const b = bands[i];
+    if (!b || !b.on) continue;
+
     // HPF alto empuja el centro tonal hacia arriba (saca graves)
     if ((b.type === EQ_FILTER_TYPES.HP_48 || b.type === EQ_FILTER_TYPES.HP_12) && b.freqHz > 55) {
-      shift += clamp(Math.log10(b.freqHz / 55) * 0.65, 0, 0.70);
+      shift += clamp(Math.log10(b.freqHz / 55) * 0.55, 0, 0.55) * highRoleDamp;
     }
     // LPF empuja hacia abajo (saca agudos)
     else if ((b.type === EQ_FILTER_TYPES.LP_12 || b.type === EQ_FILTER_TYPES.LP_48) && b.freqHz < 12000) {
-      shift -= clamp(Math.log10(12000 / Math.max(200, b.freqHz)) * 0.50, 0, 0.65);
+      shift -= clamp(Math.log10(12000 / Math.max(200, b.freqHz)) * 0.45, 0, 0.55) * lowRoleDamp;
     }
     // Cortes/boosts graves vs agudos
     else if (Math.abs(b.gainDb) > 0.2) {
-      if (b.freqHz < 300) shift -= (b.gainDb / 15) * 0.45;
-      else if (b.freqHz > 2000) shift += (b.gainDb / 15) * 0.45;
+      if (b.freqHz < 300) shift -= (b.gainDb / 15) * 0.36;
+      else if (b.freqHz > 2000) shift += (b.gainDb / 15) * 0.36;
     }
   }
 
-  return clamp(shift, -1.1, 1.1);
+  return clamp(shift, -0.85, 0.85);
 }
-// Estima cuánto achica la huella espacial un recorte de graves (<300 Hz) en EQ Eight
-export function computeEqLowCutScale(bands) {
+
+// Estima cuánto achica la huella espacial un recorte de graves (<300 Hz) en EQ
+export function computeEqLowCutScale(bands, { baseY = 0 } = {}) {
   if (!Array.isArray(bands)) return 1.0;
   let factor = 1.0;
+  const roleDamp = baseY > 0.8 ? 0.35 : baseY > 0 ? 0.70 : 1.0;
 
   for (const b of bands) {
-    if (!b.on) continue;
-    if ((b.type === EQ_FILTER_TYPES.HP_48 || b.type === EQ_FILTER_TYPES.HP_12) && b.freqHz > 50) {
-      factor -= clamp(Math.log10(b.freqHz / 50) * 0.42, 0, 0.34);
+    if (!b || !b.on) continue;
+    if ((b.type === EQ_FILTER_TYPES.HP_48 || b.type === EQ_FILTER_TYPES.HP_12) && b.freqHz > 55) {
+      factor -= clamp(Math.log10(b.freqHz / 55) * 0.28, 0, 0.22) * roleDamp;
     } else if (
       (b.type === EQ_FILTER_TYPES.LOW_SHELF || b.type === EQ_FILTER_TYPES.BELL) &&
       b.freqHz <= 300 &&
       b.gainDb < -1.0
     ) {
-      factor -= clamp((-b.gainDb / 15) * 0.22, 0, 0.20);
+      factor -= clamp((-b.gainDb / 15) * 0.18, 0, 0.16);
     }
   }
-  return clamp(factor, 0.58, 1.05);
-  
+  return clamp(factor, 0.72, 1.04);
 }
 
-// Elige la mejor banda Bell para hacer Carve (reutiliza si ya hay un recorte cerca)
+// Elige la mejor banda Bell para hacer Carve (deja 1 para HPF, 6-7 para Tilt Y y 8 para Aire Z)
 export function pickCarveBandSlot(bands, targetHz) {
   if (!Array.isArray(bands) || bands.length === 0) return 2;
 
   // 1) Si ya hay una banda Bell/Shelf activa cerca (±35% en Hz), profundizar esa misma
   const nearIdx = bands.findIndex(
-    (b) =>
+    (b, idx) =>
+      idx !== 7 &&
       b.on &&
       b.type >= EQ_FILTER_TYPES.LOW_SHELF &&
       b.type <= EQ_FILTER_TYPES.HIGH_SHELF &&
@@ -266,12 +275,12 @@ export function pickCarveBandSlot(bands, targetHz) {
   );
   if (nearIdx !== -1) return nearIdx;
 
-  // 2) Banda apagada en slots medios (dejando 1 y 8 libres para HPF/LPF)
-  for (const idx of [2, 3, 4, 5, 1, 6, 0, 7]) {
+  // 2) Banda apagada: prioriza Banda 5 (idx 4, libre tras Quick EQ), luego 4, 3, 2; deja Tilt (6-7) y HPF/Air (1, 8) al final
+  for (const idx of [4, 3, 2, 1, 5, 6, 0, 7]) {
     if (bands[idx] && !bands[idx].on) return idx;
   }
 
-  // 3) Fallback: la banda Bell más cercana
+  // 3) Fallback: la banda Bell/Shelf más cercana
   let bestIdx = 2;
   let bestDist = Infinity;
   bands.forEach((b, idx) => {

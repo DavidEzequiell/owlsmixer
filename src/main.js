@@ -11,6 +11,8 @@ import { analyzeMixSpace } from "./engine/psychoacoustics.js";
 import { PsychoPanelUI } from "./ui/PsychoPanelUI.js";
 import { WindowManager } from "./ui/WindowManager.js";
 import { StartScreenUI } from "./ui/StartScreenUI.js";
+import { NewProjectModalUI } from "./ui/NewProjectModalUI.js";
+import { RemapModalUI } from "./ui/RemapModalUI.js";
 
 const viewportEl = document.getElementById("viewport");
 const sidebarEl = document.getElementById("sidebar");
@@ -65,6 +67,34 @@ stage.onLiveMixTick = () => {
 };
 
 const settingsModal = new SettingsModalUI();
+
+const newProjectModal = new NewProjectModalUI({
+  onCreated: () => {
+    stage.rebuildOrbs();
+    sidebar.renderGroupsBar();
+    sidebar.renderTrackList();
+    sidebar.updateReverbUI();
+    sidebar.updateInspector();
+    runMixAnalysis(true);
+  },
+  onOpenRemap: () => {
+    openRemapAssistant();
+  },
+});
+
+const remapModal = new RemapModalUI({
+  onApplied: () => {
+    stage.updateAllOrbs();
+    sidebar.renderGroupsBar();
+    sidebar.renderTrackList();
+    sidebar.updateInspector();
+    runMixAnalysis(true);
+  },
+});
+
+function openRemapAssistant() {
+  remapModal.open();
+}
 
 let historyBusy = false;
 
@@ -210,8 +240,14 @@ const hud = new HudUI({
   onOpenStartScreen: async () => {
     const choice = await startScreen.openStartScreen({ preferDemo: shouldStartInDemo() });
     if (choice === "demo") startDemoMode();
-    else await bootAbletonLive();
+    else if (choice === "template") {
+      if (shouldStartInDemo()) startDemoMode();
+      else await bootAbletonLive();
+      if (store.tracks.length > 0 || abletonService.isDemoMode()) newProjectModal.open();
+    } else await bootAbletonLive();
   },
+  onOpenNewProject: () => newProjectModal.open(),
+  onOpenRemap: () => openRemapAssistant(),
   onTogglePresets: () => presetsModal.toggle(),
   onImportMix: handleImportMix,
 });
@@ -307,6 +343,8 @@ const interaction = new Interaction3D(stage, {
     else if (settingsModal.isOpen()) settingsModal.close();
     else if (presetsModal.isOpen()) presetsModal.close();
     else if (interaction.isFocusSoloActive()) await interaction.exitFocusSolo();
+    else if (remapModal.isOpen()) remapModal.close();
+    else if (newProjectModal.isOpen()) newProjectModal.close();
     else store.setSelection([]);
   },
 });
@@ -592,6 +630,12 @@ if (!selectedMode) {
 
 if (selectedMode === "demo") {
   startDemoMode();
+} else if (selectedMode === "template") {
+  if (preferDemo) startDemoMode();
+  else await bootAbletonLive();
+  if (abletonService.isDemoMode() || abletonService.ableton) {
+    await newProjectModal.open();
+  }
 } else {
   await bootAbletonLive();
 }

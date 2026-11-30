@@ -604,6 +604,10 @@ export class SidebarUI {
             this.updateInspector();
             this.quickEqFeedback?.classList.add("hidden");
           }, 4200);
+        } else if (item.eq?.needsConfigure && this.quickEqFeedback) {
+          this.quickEqFeedback.textContent =
+            "⚠ En Ableton: tocá 'Configure' en Pro-Q 3, mové Bandas 1–8 (Freq/Gain/Q/Shape) y re-escaneá (↻).";
+          this.quickEqFeedback.classList.remove("hidden");
         }
       } finally {
         this.btnQuickEq.disabled = item.locked || !item.eq?.hasDevice;
@@ -851,6 +855,11 @@ export class SidebarUI {
     if (sel.length === 0) {
       this.btnQuickEq.textContent = "⚡ Quick EQ Gibson";
       this.btnQuickEq.classList.remove("applied-flash");
+      if (this.btnToggleRef) {
+        this.btnToggleRef.disabled = true;
+        this.btnToggleRef.classList.remove("active-toggle");
+        this.btnToggleRef.textContent = "🎯 Ref";
+      }
       this.quickEqFeedback?.classList.add("hidden");
       this.inspSingle.classList.remove("hidden");
       this.inspMulti.classList.add("hidden");
@@ -892,10 +901,13 @@ export class SidebarUI {
       this.btnQuickEq.disabled = item.locked || !hasEq;
       if (!this.btnQuickEq.classList.contains("applied-flash")) {
         this.btnQuickEq.textContent = hasEq ? "⚡ Quick EQ Gibson" : "⚡ Sin EQ Eight";
+        this.btnQuickEq.textContent = item.eq?.needsConfigure
+          ? "⚠ Configurar VST en Live"
+          : hasEq ? "⚡ Quick EQ Gibson" : "⚡ Sin EQ Eight";
       }
 
       this.inspName.textContent = (item.locked ? "🔒 " : "") + (item.isGroup ? `📁 ${item.name}` : item.name);
-      this.inspRoleBadge.textContent = roleCfg.label;
+      this.inspRoleBadge.textContent = item.isReference ? `${roleCfg.label} · REF` : roleCfg.label;
 
       const volLvl = getApparentVolumeLevel(abletonVolToDb(item.vol));
       this.slPan.value = item.pan;
@@ -915,6 +927,26 @@ export class SidebarUI {
       this.valSize.textContent = autoOn ? `Auto ${shownScale.toFixed(2)}x` : `${sc.toFixed(2)}x`;
 
       this.btnToggleShape.textContent = item.shape === "oblong" ? "Forma: Elipsoide" : "Forma: Esfera";
+      if (!this.btnToggleRef && this.btnQuickEq?.parentNode) {
+        const refBtn = document.createElement("button");
+        refBtn.type = "button";
+        refBtn.id = "btn-toggle-ref";
+        refBtn.className = "mini-btn";
+        refBtn.title = "Marcar como Pista de Referencia (excluida de colisiones, LUFS y presets)";
+        refBtn.addEventListener("click", () => {
+          refBtn.blur();
+          const cur = store.getSelectedTracks()[0];
+          if (!cur || cur.isGroup) return;
+          store.setTrackReference(cur.id, !cur.isReference, true);
+        });
+        this.btnQuickEq.parentNode.appendChild(refBtn);
+        this.btnToggleRef = refBtn;
+      }
+      if (this.btnToggleRef) {
+        this.btnToggleRef.disabled = Boolean(item.isGroup);
+        this.btnToggleRef.classList.toggle("active-toggle", Boolean(item.isReference));
+        this.btnToggleRef.textContent = item.isReference ? "🎯 Ref ON" : "🎯 Ref";
+      }
 
       if (store.settings.showEqTips && roleCfg.eqTip) {
         this.eqTipBox.textContent = "💡 " + roleCfg.eqTip;
@@ -1099,7 +1131,8 @@ export class SidebarUI {
       "track-item" +
       (isChild ? " is-child" : "") +
       (item.hidden ? " is-hidden" : "") +
-      (item.locked ? " is-locked" : "");
+      (item.locked ? " is-locked" : "") +
+      (item.isReference ? " is-reference" : "");
     div.dataset.id = item.id;
 
     if (!item.isGroup) {
@@ -1155,6 +1188,11 @@ export class SidebarUI {
       ? `${item.dynamics.deviceName || item.dynamics.adapterName}${item.dynamics.hasSidechain ? " · Sidechain activo" : ""}`
       : "";
 
+    const refBadge = document.createElement("span");
+    refBadge.className = "ref-badge" + (item.isReference ? "" : " hidden");
+    refBadge.textContent = "REF";
+    refBadge.title = "Pista de Referencia: excluida de colisiones, ocupación 3D y presets";
+
     const btnEye = document.createElement("button");
     btnEye.className = "icon-btn" + (item.hidden ? " hidden-on" : "");
     btnEye.textContent = item.hidden ? "⊘" : "👁";
@@ -1187,11 +1225,11 @@ export class SidebarUI {
       sel.appendChild(opt);
     });
     sel.addEventListener("click", (e) => e.stopPropagation());
-    sel.addEventListener("change", () => {
+   sel.addEventListener("change", () => {
       store.pushHistory(store.captureSnapshot());
       item.role = sel.value;
       const cfg = ROLES[item.role] || ROLES.other;
-      item.y = cfg.defaultY;
+      item.y = clamp(cfg.defaultY + (item._lastEqYShift || 0), -3 + 0.3, 3 - 0.3);
       item.shape = cfg.shape || "sphere";
       this.onTrackVisualChanged(item);
       if (store.selectedIds.has(item.id)) this.updateInspector();
@@ -1203,7 +1241,7 @@ export class SidebarUI {
       else store.setSelection([item.id]);
     });
 
-    div.append(chk, sw, nm, eqBadge, dynBadge, btnEye, btnLock, btnM, btnS, sel);
+    div.append(chk, sw, nm, refBadge, eqBadge, dynBadge, btnEye, btnLock, btnM, btnS, sel);
 
     // Si está dentro de un grupo virtual del front, permite quitarlo del grupo virtual sin tocar Ableton
     if (inVirtualGroupId) {

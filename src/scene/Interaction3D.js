@@ -456,6 +456,7 @@ export class Interaction3D {
             patch.freqHz = strip.centerHz;
             patch.type = strip.defaultType;
           }
+          if (bandIdx === 7) item._airEqManaged = false;
           await abletonService.setEqBand(item, bandIdx, patch, { immediate: true, recordHistory: true });
           this.stage.eqWindow.sync();
           return;
@@ -478,6 +479,7 @@ export class Interaction3D {
           patch.freqHz = strip.centerHz;
           patch.type = strip.defaultType;
         }
+        if (bandIdx === 7) item._airEqManaged = false;
         await abletonService.setEqBand(item, bandIdx, patch, { immediate: false, recordHistory: false });
         this.stage.eqWindow.sync();
         return;
@@ -736,6 +738,7 @@ export class Interaction3D {
 
         const stripIdx = hit.object.userData.eqStripIndex;
         const bandIdx = pickBandSlotForStrip(item.eq.bands, stripIdx);
+        if (bandIdx === 7) item._airEqManaged = false;
         const band = item.eq.bands[bandIdx];
         const deltaQ = e.deltaY < 0 ? 0.04 : -0.04;
         abletonService.setEqBand(item, bandIdx, { q: clamp(band.q + deltaQ, 0, 1) });

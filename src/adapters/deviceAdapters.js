@@ -72,6 +72,7 @@ function hzToProQNorm(hz) {
 }
 
 // Índices estándar de EQ Eight Filter Type A (0..7)
+// Índices estándar de EQ Eight Filter Type A (0..7)
 export const EQ_FILTER_TYPES = {
   HP_48: 0,
   HP_12: 1,
@@ -83,14 +84,41 @@ export const EQ_FILTER_TYPES = {
   LP_48: 7,
 };
 
+// Mapeo exacto entre Band Shape de FabFilter Pro-Q 3/4 (0..8) y EQ_FILTER_TYPES
+const PRO_Q_SHAPE_TO_EQ = [
+  EQ_FILTER_TYPES.BELL,       // 0: Bell
+  EQ_FILTER_TYPES.LOW_SHELF,  // 1: Low Shelf
+  EQ_FILTER_TYPES.HP_12,      // 2: Low Cut
+  EQ_FILTER_TYPES.HIGH_SHELF, // 3: High Shelf
+  EQ_FILTER_TYPES.LP_12,      // 4: High Cut
+  EQ_FILTER_TYPES.NOTCH,      // 5: Notch
+  EQ_FILTER_TYPES.BELL,       // 6: Band Pass
+  EQ_FILTER_TYPES.BELL,       // 7: Tilt Shelf
+  EQ_FILTER_TYPES.BELL,       // 8: Flat Tilt
+];
+
+const EQ_TO_PRO_Q_SHAPE = {
+  [EQ_FILTER_TYPES.HP_48]: 2,
+  [EQ_FILTER_TYPES.HP_12]: 2,
+  [EQ_FILTER_TYPES.LOW_SHELF]: 1,
+  [EQ_FILTER_TYPES.BELL]: 0,
+  [EQ_FILTER_TYPES.NOTCH]: 5,
+  [EQ_FILTER_TYPES.HIGH_SHELF]: 3,
+  [EQ_FILTER_TYPES.LP_12]: 4,
+  [EQ_FILTER_TYPES.LP_48]: 4,
+};
+
 export const EQ_ADAPTERS = [
   {
     id: "ableton_eq_eight",
     label: "EQ Eight",
     bandCount: 8,
+    maxFreq: 22000,
     matchDevice: (name) => name === "eq eight" || name.includes("eq eight"),
     freqToNorm: hzToEqNorm,
     normToFreq: eqNormToHz,
+    typeParamToEqType: (_param, raw) => Math.round(Number(raw) ?? EQ_FILTER_TYPES.BELL),
+    eqTypeToTypeParam: (_param, eqType) => Math.round(Math.max(0, Math.min(7, Number(eqType) || 0))),
     gainParamToDb: (_param, raw) => Number(raw) || 0,
     dbToGainParam: (param, db) => {
       const min = param?._bounds?.min ?? -15;
@@ -99,6 +127,7 @@ export const EQ_ADAPTERS = [
     },
     getBandParamNames: (n) => ({
       on: [`${n} filter on a`],
+      enabled: [],
       type: [`${n} filter type a`],
       freq: [`${n} frequency a`],
       gain: [`${n} gain a`],
@@ -109,9 +138,25 @@ export const EQ_ADAPTERS = [
     id: "fabfilter_pro_q",
     label: "FabFilter Pro-Q",
     bandCount: 8,
+    maxFreq: 30000,
     matchDevice: (name) => name.includes("pro-q") || name.includes("pro q"),
     freqToNorm: hzToProQNorm,
     normToFreq: proQNormToHz,
+    typeParamToEqType: (param, raw) => {
+      const min = param?._bounds?.min ?? 0;
+      const max = param?._bounds?.max ?? 1;
+      const idx = (min >= 0 && max <= 1.01)
+        ? Math.round(paramToNorm(param, raw) * 8)
+        : Math.round(Number(raw) || 0);
+      return PRO_Q_SHAPE_TO_EQ[Math.max(0, Math.min(8, idx))] ?? EQ_FILTER_TYPES.BELL;
+    },
+    eqTypeToTypeParam: (param, eqType) => {
+      const idx = EQ_TO_PRO_Q_SHAPE[eqType] ?? 0;
+      const min = param?._bounds?.min ?? 0;
+      const max = param?._bounds?.max ?? 1;
+      if (min >= 0 && max <= 1.01) return normToParam(param, idx / 8);
+      return Math.max(min, Math.min(max, idx));
+    },
     gainParamToDb: (param, raw) => {
       const min = param?._bounds?.min ?? 0;
       const max = param?._bounds?.max ?? 1;
@@ -129,6 +174,7 @@ export const EQ_ADAPTERS = [
     },
     getBandParamNames: (n) => ({
       on: [`band ${n} used`, `band ${n} enabled`],
+      enabled: [`band ${n} enabled`],
       type: [`band ${n} shape`],
       freq: [`band ${n} frequency`],
       gain: [`band ${n} gain`],
@@ -139,18 +185,26 @@ export const EQ_ADAPTERS = [
     id: "ableton_eq_three",
     label: "EQ Three",
     bandCount: 3,
+    maxFreq: 22000,
     matchDevice: (name) => name === "eq three" || name.includes("eq three"),
     freqToNorm: hzToEqNorm,
     normToFreq: eqNormToHz,
+    getBandDefaults: (idx) => {
+      if (idx === 0) return { type: EQ_FILTER_TYPES.LOW_SHELF, freqHz: 150 };
+      if (idx === 1) return { type: EQ_FILTER_TYPES.BELL, freqHz: 1000 };
+      return { type: EQ_FILTER_TYPES.HIGH_SHELF, freqHz: 5000 };
+    },
+    typeParamToEqType: (_param, raw) => Math.round(Number(raw) ?? EQ_FILTER_TYPES.BELL),
+    eqTypeToTypeParam: (_param, eqType) => eqType,
     gainParamToDb: (_param, raw) => {
       const db = abletonVolToDb(Number(raw) || 0);
       return Number.isFinite(db) ? Math.max(-18, Math.min(6, db)) : -18;
     },
     dbToGainParam: (_param, db) => dbToAbletonVol(Math.max(-18, Math.min(6, db))),
     getBandParamNames: (n) => {
-      if (n === 1) return { on: ["lowon", "low on"], type: [], freq: ["freqlo", "freq lo"], gain: ["gainlo", "gain lo", "low gain"], q: [] };
-      if (n === 2) return { on: ["midon", "mid on"], type: [], freq: [], gain: ["gainmid", "gain mid", "mid gain"], q: [] };
-      return { on: ["highon", "high on"], type: [], freq: ["freqhi", "freq hi"], gain: ["gainhi", "gain hi", "high gain"], q: [] };
+      if (n === 1) return { on: ["lowon", "low on"], enabled: [], type: [], freq: ["freqlo", "freq lo"], gain: ["gainlo", "gain lo", "low gain"], q: [] };
+      if (n === 2) return { on: ["midon", "mid on"], enabled: [], type: [], freq: [], gain: ["gainmid", "gain mid", "mid gain"], q: [] };
+      return { on: ["highon", "high on"], enabled: [], type: [], freq: ["freqhi", "freq hi"], gain: ["gainhi", "gain hi", "high gain"], q: [] };
     },
   },
 ];
@@ -413,6 +467,7 @@ export async function bindDynamicsDevice(device, adapter) {
 }
 
 // Binding completo on-demand (paralelo para máxima velocidad)
+// Binding completo on-demand (paralelo para máxima velocidad)
 export async function bindEqDevice(device, adapter) {
   if (!device || !adapter) return null;
   let params = [];
@@ -427,8 +482,10 @@ export async function bindEqDevice(device, adapter) {
     bandNumbers.map(async (n) => {
       const names = adapter.getBandParamNames(n);
       const onParam = findParamByNames(params, names.on);
-      const typeParam = findParamByNames(params, names.type);
-      const [freqParam, gainParam, qParam] = await Promise.all([
+      const rawEnabledParam = names.enabled?.length ? findParamByNames(params, names.enabled) : null;
+      const enabledParam = rawEnabledParam && rawEnabledParam !== onParam ? rawEnabledParam : null;
+      const [typeParam, freqParam, gainParam, qParam] = await Promise.all([
+        hydrateParamBounds(findParamByNames(params, names.type)),
         hydrateParamBounds(findParamByNames(params, names.freq)),
         hydrateParamBounds(findParamByNames(params, names.gain)),
         hydrateParamBounds(findParamByNames(params, names.q)),
@@ -437,6 +494,7 @@ export async function bindEqDevice(device, adapter) {
       return {
         bandNum: n,
         onParam,
+        enabledParam,
         typeParam,
         freqParam,
         gainParam,
@@ -450,11 +508,14 @@ export async function bindEqDevice(device, adapter) {
     hydrateParamBounds(findParamByNames(params, ["scale"])),
   ]);
 
+  const controllableCount = bands.filter((b) => b.freqParam || b.gainParam).length;
+
   return {
     device,
     adapter,
     outputGainParam,
     scaleParam,
     bands,
+    controllableCount,
   };
 }
