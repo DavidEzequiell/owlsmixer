@@ -97,6 +97,10 @@ export class Stage3D {
     this.buildClusterVisuals(skin.scene);
 
     this.savedMixCam = null;
+    this._camAnim = null;
+    this.controls.addEventListener("start", () => {
+      this._camAnim = null;
+    });
     this.eqWindow = new EqWindow3D(this.scene);
 
     this.applyQuality(store.settings.graphicsQuality || "balanced");
@@ -623,18 +627,60 @@ export class Stage3D {
     this.collisionMarkers.visible = true;
   }
 
-  getPickableMeshes() {
+  getPickableMeshes({ includeLocked = false } = {}) {
     const list = [];
     this.orbs.forEach((orb) => {
-      if (orb.group.visible && !orb.item.locked) list.push(orb.mesh);
+      if (orb.group.visible && (includeLocked || !orb.item.locked)) {
+        list.push(orb.mesh);
+      }
     });
     return list;
+  }
+
+  animateCameraTo(targetPos, targetLook, durationMs = 260) {
+    this._camAnim = {
+      startTime: performance.now(),
+      durationMs,
+      fromPos: this.camera.position.clone(),
+      toPos: targetPos.clone(),
+      fromTarget: this.controls.target.clone(),
+      toTarget: targetLook.clone(),
+    };
+  }
+
+  focusOnTracks(items = []) {
+    const positions = [];
+    let maxRadius = 0.6;
+    for (const item of items) {
+      const orb = this.orbs.get(item.id);
+      if (!orb || !orb.group.visible) continue;
+      positions.push(orb.mesh.position.clone());
+      maxRadius = Math.max(maxRadius, orb.mesh.scale.x || 0.6);
+    }
+    if (positions.length === 0) return;
+
+    const centroid = new THREE.Vector3();
+    positions.forEach((p) => centroid.add(p));
+    centroid.divideScalar(positions.length);
+
+    let spread = 0;
+    for (const p of positions) {
+      spread = Math.max(spread, p.distanceTo(centroid));
+    }
+
+    const dir = this.camera.position.clone().sub(this.controls.target);
+    if (dir.lengthSq() < 1e-4) dir.set(0, 0.35, 1);
+    dir.normalize();
+
+    const dist = Math.max(4.6, Math.min(16.5, (spread + maxRadius) * 2.8 + 3.4));
+    const toPos = centroid.clone().addScaledVector(dir, dist);
+    this.animateCameraTo(toPos, centroid, 280);
   }
 
   setCameraView(viewKey) {
     const v = CAM_VIEWS[viewKey];
     if (!v) return;
-    // Si tocás 3D / Frente / Arriba estando en EQ Window, vuelve primero a Mix 3D
+    this._camAnim = null;
     if (store.viewMode === "eq") {
       this.savedMixCam = {
         pos: new THREE.Vector3(...v.pos),
@@ -680,6 +726,14 @@ export class Stage3D {
       if (this._frameIntervalMs > 0) {
         if (now - this._lastFrameTime < this._frameIntervalMs) return;
         this._lastFrameTime = now;
+      }
+
+      if (this._camAnim) {
+        const t = Math.min(1, (now - this._camAnim.startTime) / this._camAnim.durationMs);
+        const ease = 1 - Math.pow(1 - t, 3);
+        this.camera.position.lerpVectors(this._camAnim.fromPos, this._camAnim.toPos, ease);
+        this.controls.target.lerpVectors(this._camAnim.fromTarget, this._camAnim.toTarget, ease);
+        if (t >= 1) this._camAnim = null;
       }
 
       this.controls.update();

@@ -281,15 +281,22 @@ const ROLE_CARVE_PRIORITY = {
   other: 25,
 };
 
+export function isAmbienceOrFxTrack(track) {
+  const name = String(track?.name || "");
+  return /\b(reverb|verb|ambience|ambient|room|hall|plate|chamber|delay|echo|fx|sfx|parallel|par)\b/i.test(name);
+}
+
 export function pickSuggestedWinner(a, b) {
+  const ambA = isAmbienceOrFxTrack(a);
+  const ambB = isAmbienceOrFxTrack(b);
+  if (ambA !== ambB) return ambA ? b : a;
+
   const pa = ROLE_CARVE_PRIORITY[a.role] ?? 25;
   const pb = ROLE_CARVE_PRIORITY[b.role] ?? 25;
   if (pa !== pb) return pa > pb ? a : b;
   return (a.vol ?? 0) >= (b.vol ?? 0) ? a : b;
 }
 
-// Calcula cuánto alivio aporta un recorte Bell/Shelf ya hecho cerca del choque
-// Calcula cuánto alivio real en dB aportan recortes EQ o ducking ya hechos cerca del choque
 function getCarveRelief(trackA, trackB, targetHz) {
   const targetBark = hzToBark(targetHz);
   let reliefDb = 0;
@@ -302,7 +309,7 @@ function getCarveRelief(trackA, trackB, targetHz) {
         const distBark = Math.abs(hzToBark(cut.freqHz) - targetBark);
         if (distBark < 1.15) {
           const proximity = 1 - distBark / 1.15;
-          const contrib = clamp(-cut.gainDb * proximity * 0.88, 0, 5.5);
+          const contrib = clamp(-cut.gainDb * proximity * 0.92, 0, 5.8);
           reliefDb += contrib;
           appliedCuts.push({
             trackId: t.id,
@@ -316,8 +323,8 @@ function getCarveRelief(trackA, trackB, targetHz) {
 
     const duckSteps = t.dynamics?.duckSteps || 0;
     if (duckSteps > 0) {
-      const perStep = t.dynamics?.hasSidechain ? 2.2 : 1.15;
-      reliefDb += clamp(duckSteps * perStep, 0, 5.0);
+      const perStep = t.dynamics?.hasSidechain ? 2.4 : 1.3;
+      reliefDb += clamp(duckSteps * perStep, 0, 5.5);
       appliedCuts.push({
         trackId: t.id,
         trackName: t.name,
@@ -329,28 +336,21 @@ function getCarveRelief(trackA, trackB, targetHz) {
   }
 
   return {
-    reliefDb: clamp(reliefDb, 0, 7.5),
+    reliefDb: clamp(reliefDb, 0, 8.0),
     appliedCuts,
   };
 }
 
-// Modelo direccional de enmascaramiento (Terhardt / BS.1387 + BMLD + DRR)
-// Devuelve el margen de enmascaramiento en dB (> 0 indica degradación de claridad)
 export function computeDirectionalMasking(masker, target, reverbDecay = 0.45) {
   const dBark = target.bark - masker.bark;
   const absBark = Math.abs(dBark);
 
-  // Ancho espectral intrínseco de fuentes musicales (complejas vs puntuales)
   const isWideSource = masker.item.shape === "oblong" || target.item.shape === "oblong";
   const sourceBwBark = isWideSource ? 1.15 : 0.85;
   const effectiveBarkGap = Math.max(0, absBark - sourceBwBark);
 
-  // Nivel SPL estimado en escucha de estudio (referencia 83 dB SPL @ 0 dBFS)
   const maskerSpl = clamp(83 + masker.db, 38, 92);
 
-  // Pendiente de dispersión auditiva:
-  // Upward spread (graves -> agudos): más plana y dependiente de nivel (Terhardt / BS.1387)
-  // Downward spread (agudos -> graves): muy empinada (~27 dB/Bark)
   const isUpward = dBark >= 0;
   const slopeDbPerBark = isUpward
     ? clamp(24 + 230 / Math.max(masker.hz, 40) - 0.2 * maskerSpl, 6.5, 22.0)
@@ -358,9 +358,7 @@ export function computeDirectionalMasking(masker, target, reverbDecay = 0.45) {
 
   const freqAttenDb = effectiveBarkGap * slopeDbPerBark;
 
-  // Desenmascaramiento binaural (BMLD): separar en pan libera hasta ~12 dB,
-  // pero las colas de reverb difunden la localización estéreo (DRR)
-  const panDiff = Math.abs((masker.item.pan ?? 0) - (target.item.pan ?? 0)); // 0..2
+  const panDiff = Math.abs((masker.item.pan ?? 0) - (target.item.pan ?? 0));
   const avgSend = ((masker.item.sendA || 0) + (target.item.sendA || 0)) * 0.5;
   const reverbBlur = clamp(avgSend * (0.65 + reverbDecay * 0.75), 0, 0.85);
   const effectivePanSep = clamp(panDiff * 0.5, 0, 1) * (1 - reverbBlur * 0.65);
@@ -368,12 +366,10 @@ export function computeDirectionalMasking(masker, target, reverbDecay = 0.45) {
   const bmldFreqFactor = target.hz < 1500 ? 1.15 : 0.95;
   const bmldReleaseDb = effectivePanSep * 12.0 * bmldFreqFactor;
 
-  // Evitar falsos positivos gigantes contra pistas dejadas intencionalmente de fondo (LVL 4-6)
   const rawLevelDiff = masker.apparentDb - target.apparentDb;
   const cappedLevelDiff = clamp(rawLevelDiff, -8.0, 9.5);
   const targetBgFactor = target.db < -13 ? clamp((target.db + 28) / 15, 0.22, 1.0) : 1.0;
 
-  // Margen de claridad (+5.5 dB) escalado por relevancia de plano
   const rawMaskingDb = cappedLevelDiff - freqAttenDb - bmldReleaseDb + 5.5;
   const maskingDb = rawMaskingDb > 0 ? rawMaskingDb * targetBgFactor : rawMaskingDb;
 
@@ -385,18 +381,15 @@ export function computeDirectionalMasking(masker, target, reverbDecay = 0.45) {
   };
 }
 
-// Plan agnóstico de recorte quirúrgico calibrado con ERB de Glasberg & Moore
 export function computeCarvePlan(winner, loser, collision) {
   const winnerHz = yToFreq(winner.y);
   const avgHz = collision?.avgHz || Math.sqrt(winnerHz * yToFreq(loser.y));
   const freqHz = Math.round(clamp(Math.sqrt(winnerHz * avgHz), 40, 14000));
   const isLow = freqHz < 250;
 
-  // Q proporcional a la selectividad coclear (f / ERB(f)), mapeada al rango musical de EQ Eight (0..1)
-  const erbRatio = freqHz / hzToErb(freqHz); // ~2.5 en graves .. ~9 en agudos
+  const erbRatio = freqHz / hzToErb(freqHz);
   const q = Number(clamp(0.46 + erbRatio * 0.022 + (isLow ? 0.06 : 0), 0.48, 0.70).toFixed(2));
 
-  // Atenuación proporcional al enmascaramiento detectado (entre -2.0 y -4.5 dB)
   const maskDb = collision?.maskingDb ?? 4.5;
   const baseCut = isLow ? 3.0 : 2.2;
   const dynamicExtra = clamp((maskDb - 2.0) * 0.22, 0, 1.5);
@@ -405,16 +398,20 @@ export function computeCarvePlan(winner, loser, collision) {
   return { freqHz, gainDb, q, isLow };
 }
 
-export function analyzeMixSpace(tracks, orbsMap, reverbDecay = 0.45, lufsTargetKey = "indie") {
+export function analyzeMixSpace(
+  tracks,
+  orbsMap,
+  reverbDecay = 0.45,
+  lufsTargetKey = "indie",
+  ignoredPairsSet = null
+) {
   const targetCfg = LUFS_TARGETS[lufsTargetKey] || LUFS_TARGETS.indie;
   const anySolo = tracks.some((t) => t.solo);
 
-  // Solo pistas audibles, visibles y que no sean Buses (para no contar doble)
   const active = [];
   let totalGeoVol = 0;
   let lowEndGeoVol = 0;
 
-  // Energía perceptual acumulada por 4 bandas estándar (Low, Low-Mid, High-Mid, High)
   const bandEnergy = { low: 0, lowMid: 0, highMid: 0, high: 0 };
   const lowEndStereoWarnings = [];
 
@@ -436,23 +433,19 @@ export function analyzeMixSpace(tracks, orbsMap, reverbDecay = 0.45, lufsTargetK
     const apparentDb = clampedDb + kWeightDb(hz) * 0.35;
     const bark = hzToBark(hz);
 
-    // Volumen de elipsoide = (4/3) * pi * rx * ry * rz
     const sphereVol = (4 / 3) * Math.PI * rx * ry * rz;
-    // La reverb (Visual 36, p. 54) ocupa espacio real adicional en la caja según DRR
     const reverbVol = t.sendA > 0.04 ? sphereVol * t.sendA * (0.65 + reverbDecay * 0.85) : 0;
     const itemVol = sphereVol + reverbVol;
 
     totalGeoVol += itemVol;
     if (hz < 250) lowEndGeoVol += itemVol;
 
-    // Acumular balance espectral ponderado por potencia aparente
     const energy = Math.pow(10, apparentDb / 10);
     if (hz < 250) bandEnergy.low += energy;
     else if (hz < 1000) bandEnergy.lowMid += energy;
     else if (hz < 5000) bandEnergy.highMid += energy;
     else bandEnergy.high += energy;
 
-    // Chequeo de compatibilidad mono en sub-graves (<150 Hz fuera del centro)
     if (hz < 150 && Math.abs(t.pan ?? 0) > 0.22 && clampedDb > -24) {
       lowEndStereoWarnings.push({
         id: t.id,
@@ -466,7 +459,6 @@ export function analyzeMixSpace(tracks, orbsMap, reverbDecay = 0.45, lufsTargetK
     active.push({ item: t, pos, rx, ry, rz, hz, db: clampedDb, apparentDb, bark });
   }
 
-  // Ocupación relativa al presupuesto geométrico del target de LUFS elegido
   const usableBudget = BOX_VOLUME * 0.24 * (targetCfg.spaceBudget / 0.78);
   const occupancyPct = Math.round(clamp((totalGeoVol / usableBudget) * 100, 0, 140));
   const lowEndPct = totalGeoVol > 0 ? Math.round((lowEndGeoVol / totalGeoVol) * 100) : 0;
@@ -494,13 +486,16 @@ export function analyzeMixSpace(tracks, orbsMap, reverbDecay = 0.45, lufsTargetK
     densityClass = "zone-balanced";
   }
 
-  // Detector de Enmascaramiento Psicoacústico Direccional + Geometría 3D ("Solar Eclipse")
-  // Detector de Enmascaramiento Psicoacústico Direccional + Geometría 3D ("Solar Eclipse")
   const collisions = [];
   for (let i = 0; i < active.length; i++) {
     for (let j = i + 1; j < active.length; j++) {
       const a = active[i];
       const b = active[j];
+
+      if (ignoredPairsSet && ignoredPairsSet.size > 0) {
+        const key = [String(a.item.id), String(b.item.id)].sort().join("|");
+        if (ignoredPairsSet.has(key)) continue;
+      }
 
       const mAB = computeDirectionalMasking(a, b, reverbDecay);
       const mBA = computeDirectionalMasking(b, a, reverbDecay);
@@ -509,9 +504,8 @@ export function analyzeMixSpace(tracks, orbsMap, reverbDecay = 0.45, lufsTargetK
       const dominant = aIsMasker ? mAB : mBA;
       const secondary = aIsMasker ? mBA : mAB;
 
-      if (dominant.maskingDb <= 0.5) continue;
+      if (dominant.maskingDb <= 0.8) continue;
 
-      // Solapamiento geométrico 3D normalizado (refleja tamaño visual / crest / reverb)
       const dx = (a.pos.x - b.pos.x) / Math.max(0.1, a.rx + b.rx);
       const dyGeo = Math.abs(a.pos.y - b.pos.y) / Math.max(0.1, a.ry + b.ry);
       const dz = (a.pos.z - b.pos.z) / Math.max(0.1, a.rz + b.rz);
@@ -523,21 +517,29 @@ export function analyzeMixSpace(tracks, orbsMap, reverbDecay = 0.45, lufsTargetK
       const isReverbMud = dominant.reverbBlur >= 0.35 && Math.abs((a.item.pan ?? 0) - (b.item.pan ?? 0)) > 0.35;
       const { reliefDb, appliedCuts } = getCarveRelief(a.item, b.item, avgHz);
 
-      const effectiveMaskingDb = Math.max(0, dominant.maskingDb - reliefDb);
-      if (effectiveMaskingDb <= 0.4) continue;
+      // Pistas de ambiente/reverb y pares naturales de batería (OH+HiHat) tienen menor peso psicoacústico
+      const involvesAmbience = isAmbienceOrFxTrack(a.item) || isAmbienceOrFxTrack(b.item);
+      const isDrumPair =
+        (a.item.role === "overhead" && ["hihat", "snare", "tom"].includes(b.item.role)) ||
+        (b.item.role === "overhead" && ["hihat", "snare", "tom"].includes(a.item.role));
 
+      const effectiveMaskingDb = Math.max(0, dominant.maskingDb - reliefDb);
+      if (effectiveMaskingDb <= 1.0) continue;
+
+      const relevanceScale = involvesAmbience ? 0.58 : isDrumPair && avgHz > 3000 ? 0.65 : 1.0;
       const reliefFactor = dominant.maskingDb > 0 ? clamp(effectiveMaskingDb / dominant.maskingDb, 0.15, 1) : 1;
       const psychoSev = clamp(effectiveMaskingDb / 13.0, 0, 1);
-      const combinedSev = psychoSev * 0.82 + geoOverlap * 0.18 * reliefFactor;
+      const combinedSev = (psychoSev * 0.82 + geoOverlap * 0.18 * reliefFactor) * relevanceScale;
       const severity = clamp(combinedSev * (isLowMud ? 1.15 : 1.0), 0, 1);
 
-      if (severity >= 0.26) {
+      if (severity >= 0.28) {
         const suggested = pickSuggestedWinner(a.item, b.item);
         const masker = aIsMasker ? a.item : b.item;
         const masked = aIsMasker ? b.item : a.item;
         const isMutual = Math.abs(dominant.maskingDb - secondary.maskingDb) < 2.2;
 
         collisions.push({
+          pairKey: [String(a.item.id), String(b.item.id)].sort().join("|"),
           a: a.item,
           b: b.item,
           maskerId: masker.id,
@@ -554,14 +556,13 @@ export function analyzeMixSpace(tracks, orbsMap, reverbDecay = 0.45, lufsTargetK
           isLowMud,
           isUpward: dominant.isUpward,
           isReverbMud,
+          involvesAmbience,
           posA: a.pos.clone(),
           posB: b.pos.clone(),
         });
       }
     }
   }
-
-  collisions.sort((x, y) => y.severity - x.severity);
 
   collisions.sort((x, y) => y.severity - x.severity);
 
@@ -576,10 +577,6 @@ export function analyzeMixSpace(tracks, orbsMap, reverbDecay = 0.45, lufsTargetK
     collisions: collisions.slice(0, 6),
   };
 }
-
-// =========================================================================
-// 6. ESTIMADOR SHORT-TERM LUFS (Ventana 3s desde Master Meter de Ableton)
-// =========================================================================
 // =========================================================================
 // 6. ESTIMADOR SHORT-TERM LUFS (Ventana 3s desde Master Meter de Ableton)
 //    Nota: Sin PCM, estima LUFS a partir de la envolvente del vúmetro de Live.

@@ -150,6 +150,7 @@ body.sidebar-hidden #sidebar-resizer { display: none; }
 /* =========================================================================
    VIEWPORT 3D, BARRA SUPERIOR Y DOCK INFERIOR
    ========================================================================= */
+
 #viewport {
   position: relative;
   flex: 1;
@@ -160,18 +161,18 @@ body.sidebar-hidden #sidebar-resizer { display: none; }
 
 .hud-top {
   position: absolute;
-  top: 12px;
+  top: 10px;
   left: 12px;
   right: 12px;
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
   z-index: 90;
   flex-wrap: wrap;
   pointer-events: none;
 }
 .hud-top > * { pointer-events: auto; }
-.hud-spacer { flex: 1; }
+.hud-spacer { flex: 1; min-width: 8px; }
 
 .toolbar-pill {
   background: var(--bg-glass);
@@ -185,6 +186,7 @@ body.sidebar-hidden #sidebar-resizer { display: none; }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
   font-size: 12px;
 }
+.daw-menu-pill { gap: 2px; padding: 3px 6px; }
 .pill-sep { width: 1px; height: 18px; background: var(--border-strong); margin: 0 2px; }
 .toolbar-label {
   font-size: 10.5px;
@@ -205,6 +207,40 @@ body.sidebar-hidden #sidebar-resizer { display: none; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
 .dot.ok { background: var(--ok); box-shadow: 0 0 9px var(--ok); }
 .dot.err { background: var(--danger); }
+
+/* Master Meter L/R compacto en barra superior */
+.master-meter-pill {
+  cursor: pointer;
+  gap: 6px;
+  padding: 4px 8px;
+  transition: border-color 0.15s ease;
+}
+.master-meter-pill:hover { border-color: var(--accent); }
+.master-bars-col { display: flex; flex-direction: column; gap: 3px; }
+.master-bar-row { display: flex; align-items: center; gap: 4px; }
+.master-ch { font-size: 9px; font-weight: 800; color: var(--text-muted); width: 8px; line-height: 1; }
+.master-bar-track {
+  width: 52px;
+  height: 5px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.master-bar-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #22c55e 0%, #22c55e 66%, #f59e0b 84%, #ef4444 100%);
+  transition: width 70ms linear;
+}
+.master-db-readout {
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  min-width: 44px;
+  text-align: right;
+  color: var(--text-main);
+}
 
 .render-dock {
   position: absolute;
@@ -261,7 +297,10 @@ button:hover:not(:disabled), select:hover:not(:disabled) {
 }
 button:disabled, select:disabled { opacity: 0.38; cursor: not-allowed; }
 button.btn-ghost { background: transparent; border-color: transparent; padding: 5px 8px; }
-button.btn-ghost:hover:not(:disabled) { background: var(--bg-control-hover); border-color: var(--border-strong); }
+button.btn-ghost:hover:not(:disabled), button.btn-ghost.active {
+  background: var(--bg-control-hover);
+  border-color: var(--border-strong);
+}
 button.btn-icon {
   width: 28px;
   height: 26px;
@@ -362,23 +401,24 @@ button.active-toggle, button.btn-toggle.active {
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
 }
 
-/* Popovers desplegables (Ventanas & Capas) */
+/* Popovers desplegables (Menús DAW, Ventanas, Atajos & Capas) */
 .dock-dropdown, .top-dropdown { position: relative; display: inline-flex; align-items: center; }
 .dock-popover, .top-popover {
   position: absolute;
-  min-width: 224px;
+  min-width: 232px;
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58);
   white-space: nowrap;
 }
 .dock-popover { bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); z-index: 40; }
 .top-popover { top: calc(100% + 8px); left: 0; z-index: 95; }
+.top-popover-right { left: auto; right: 0; }
 .dock-popover-title {
   font-size: 10px;
   text-transform: uppercase;
@@ -389,7 +429,7 @@ button.active-toggle, button.btn-toggle.active {
   border-bottom: 1px solid var(--border);
   margin-bottom: 2px;
 }
-.dock-popover-sep { height: 1px; background: var(--border); margin: 2px 0; }
+.dock-popover-sep { height: 1px; background: var(--border); margin: 3px 0; }
 .layer-toggle-item {
   display: flex;
   align-items: center;
@@ -403,6 +443,57 @@ button.active-toggle, button.btn-toggle.active {
 .layer-toggle-item:hover { background: var(--bg-card-hover); }
 .layer-toggle-item input { accent-color: var(--accent); cursor: pointer; }
 
+.menu-item-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 7px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 11.5px;
+  text-align: left;
+  color: var(--text-main);
+}
+.menu-item-btn:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
+}
+.menu-item-btn kbd {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.recent-profiles-list { display: flex; flex-direction: column; gap: 2px; max-height: 150px; overflow-y: auto; }
+.recent-profile-empty { font-size: 11px; color: var(--text-muted); padding: 4px 6px; }
+.recent-profile-item { font-size: 11px; gap: 8px; }
+.recent-profile-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 165px; }
+.recent-profile-meta { font-size: 10px; color: var(--text-muted); flex-shrink: 0; }
+
+.shortcuts-popover { min-width: 320px; max-width: 92vw; white-space: normal; }
+.shortcuts-mini-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+.shortcuts-mini-grid code {
+  background: var(--bg-app);
+  color: var(--text-main);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  margin-right: 4px;
+  border: 1px solid var(--border);
+}
 /* =========================================================================
    SIDEBAR, INSPECTOR, BUSCADOR Y LISTA DE PISTAS
    ========================================================================= */
@@ -1757,3 +1848,721 @@ body[data-skin="youtube_2010s"] .tab-btn { color: #222222; }
 body[data-skin="youtube_2010s"] .tab-btn.active { color: #cc181e; border-bottom-color: #cc181e; }
 body[data-skin="youtube_2010s"] .y-readonly-hint { color: #cc181e; }
 body[data-skin="youtube_2010s"] input[type="range"] { accent-color: #cc181e; }
+/* =========================================================================
+   TANDA 1: OVERRIDES DE SKINS (MENÚS DAW, MASTER L/R, ATAJOS & DRY EN DOCK)
+   ========================================================================= */
+body[data-skin="gibson_90s"] .menu-item-btn,
+body[data-skin="macintosh_classic"] .menu-item-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+  color: #000000;
+  border-radius: 0;
+}
+body[data-skin="gibson_90s"] .menu-item-btn:hover:not(:disabled) {
+  background: #000080;
+  color: #ffffff;
+  border-color: #000080;
+}
+body[data-skin="macintosh_classic"] .menu-item-btn:hover:not(:disabled) {
+  background: #333399;
+  color: #ffffff;
+  border-color: #333399;
+}
+body[data-skin="gibson_90s"] .master-bar-track,
+body[data-skin="macintosh_classic"] .master-bar-track {
+  background: #111111;
+  border-radius: 0;
+  border-color: #404040;
+}
+body[data-skin="gibson_90s"] .master-db-readout,
+body[data-skin="gibson_90s"] .shortcuts-mini-grid,
+body[data-skin="macintosh_classic"] .master-db-readout,
+body[data-skin="macintosh_classic"] .shortcuts-mini-grid {
+  color: #111111;
+}
+
+body[data-skin="winamp_classic"] .master-bar-track { background: #040906; border-color: #1d4a2b; border-radius: 1px; }
+body[data-skin="winamp_classic"] .master-db-readout { font-family: Consolas, "Courier New", monospace; color: #00ff41; }
+body[data-skin="winamp_classic"] .menu-item-btn { background: transparent; border-color: transparent; }
+body[data-skin="winamp_classic"] .menu-item-btn:hover:not(:disabled) { background: #00471c; color: #00ff41; border-color: #00ff41; }
+
+body[data-skin="youtube_2010s"] .menu-item-btn { background: transparent; border-color: transparent; box-shadow: none; color: #222222; }
+body[data-skin="youtube_2010s"] .menu-item-btn:hover:not(:disabled) { background: #e8f2fc; border-color: #b6d4f0; color: #167ac6; }
+body[data-skin="youtube_2010s"] .master-bar-track { background: #222222; border-color: #999999; border-radius: 2px; }
+body[data-skin="youtube_2010s"] .master-db-readout,
+body[data-skin="youtube_2010s"] .shortcuts-mini-grid { color: #222222; }
+body[data-skin="youtube_2010s"] .render-dock #btn-dry-bypass.dry-on {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #78350f;
+}
+
+/* =========================================================================
+   TANDA 2: CATEGORÍAS EN PREFERENCIAS & PESTAÑA ACERCA DE
+   ========================================================================= */
+.pref-category {
+  background: color-mix(in srgb, var(--bg-card) 65%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.pref-category-title {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--accent);
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+}
+
+.about-hero {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.about-title-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.about-title-row h3 { font-size: 15px; margin: 0; }
+.about-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 560px) { .about-grid { grid-template-columns: 1fr; } }
+.about-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.about-card b { display: block; margin-bottom: 3px; color: var(--text-main); }
+.about-card p { color: var(--text-muted); margin: 0; }
+.about-card code { background: var(--bg-app); color: var(--text-main); padding: 0 4px; border-radius: 3px; font-size: 10px; }
+
+/* Overrides de skins para Categorías & Acerca de */
+body[data-skin="gibson_90s"] .pref-category,
+body[data-skin="gibson_90s"] .about-hero,
+body[data-skin="gibson_90s"] .about-card,
+body[data-skin="macintosh_classic"] .pref-category,
+body[data-skin="macintosh_classic"] .about-hero,
+body[data-skin="macintosh_classic"] .about-card {
+  background: #dfdfdf;
+  border-color: #404040;
+  border-radius: 0;
+  color: #111111;
+}
+body[data-skin="gibson_90s"] .pref-category-title { color: #000080; }
+body[data-skin="macintosh_classic"] .pref-category-title { color: #333399; }
+body[data-skin="gibson_90s"] .about-card b,
+body[data-skin="gibson_90s"] .about-card p,
+body[data-skin="macintosh_classic"] .about-card b,
+body[data-skin="macintosh_classic"] .about-card p { color: #111111; }
+
+body[data-skin="youtube_2010s"] .pref-category,
+body[data-skin="youtube_2010s"] .about-hero,
+body[data-skin="youtube_2010s"] .about-card {
+  background: #f8f8f8;
+  border-color: #dddddd;
+  border-radius: 2px;
+}
+body[data-skin="youtube_2010s"] .pref-category-title { color: #cc181e; }
+body[data-skin="youtube_2010s"] .about-hero { border-left-color: #cc181e; }
+body[data-skin="youtube_2010s"] .about-card b,
+body[data-skin="youtube_2010s"] .about-card p { color: #222222; }
+
+body[data-skin="winamp_classic"] .pref-category-title { color: #f5c542; }
+body[data-skin="ableton_live"] .pref-category-title { color: #ff8c2b; }
+
+/* =========================================================================
+   TANDA 3: MENÚ CONTEXTUAL SOBRE ESFERAS & BANNER DE FOCUS + SOLO
+   ========================================================================= */
+.focus-solo-banner {
+  position: absolute;
+  bottom: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 85;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px 5px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-panel) 92%, var(--accent) 8%);
+  border: 1px solid var(--accent);
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+}
+
+.orb-context-menu {
+  position: fixed;
+  width: 248px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
+  z-index: 9700;
+}
+.orb-ctx-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.orb-ctx-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.orb-ctx-rename-wrap {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 2px 0;
+}
+.orb-ctx-quick-row {
+  display: flex;
+  gap: 4px;
+}
+.orb-ctx-quick-row .mini-btn { flex: 1; text-align: center; padding: 4px 5px; }
+.orb-ctx-quick-row .mini-btn.ctx-muted { background: var(--danger); border-color: #f87171; color: #fff; }
+.orb-ctx-quick-row .mini-btn.ctx-soloed { background: var(--accent-hover); border-color: #60a5fa; color: #fff; }
+
+.orb-ctx-color-block { display: flex; flex-direction: column; gap: 5px; padding: 2px 3px; }
+.orb-ctx-sublabel { font-size: 10px; color: var(--text-muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
+.orb-ctx-swatches { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+
+/* Overrides de skins para Tanda 3 */
+body[data-skin="gibson_90s"] .orb-context-menu,
+body[data-skin="gibson_90s"] .focus-solo-banner {
+  background: #c0c0c0;
+  color: #000000;
+  border-radius: 0;
+  border: 2px solid #404040;
+  border-top-color: #ffffff;
+  border-left-color: #ffffff;
+}
+body[data-skin="gibson_90s"] .orb-ctx-title,
+body[data-skin="gibson_90s"] .orb-ctx-sublabel { color: #000000; }
+
+body[data-skin="macintosh_classic"] .orb-context-menu,
+body[data-skin="macintosh_classic"] .focus-solo-banner {
+  background: #dddddd;
+  color: #000000;
+  border: 1px solid #000000;
+  border-radius: 3px;
+}
+body[data-skin="macintosh_classic"] .orb-ctx-title,
+body[data-skin="macintosh_classic"] .orb-ctx-sublabel { color: #000000; }
+
+body[data-skin="youtube_2010s"] .orb-context-menu,
+body[data-skin="youtube_2010s"] .focus-solo-banner {
+  background: #ffffff;
+  color: #222222;
+  border: 1px solid #cccccc;
+  border-radius: 2px;
+}
+body[data-skin="youtube_2010s"] .focus-solo-banner { border-top: 2px solid #cc181e; }
+body[data-skin="youtube_2010s"] .orb-ctx-title,
+body[data-skin="youtube_2010s"] .orb-ctx-sublabel { color: #222222; }
+
+/* =========================================================================
+   TANDA 4: SIDEBAR REORDENABLE, BUS UNIFICADO, QUICK EQ FEEDBACK & VACÍAS
+   ========================================================================= */
+.sidebar-tracks-block {
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sidebar-block.block-dragging { opacity: 0.45; }
+.sidebar-block.block-drop-before { box-shadow: inset 0 3px 0 var(--accent); }
+.sidebar-block.block-drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
+
+.block-drag-grip {
+  display: inline-block;
+  color: var(--text-muted);
+  font-size: 11px;
+  letter-spacing: -1px;
+  margin-right: 5px;
+  cursor: grab;
+  opacity: 0.65;
+}
+.panel-title:hover .block-drag-grip { opacity: 1; color: var(--accent); }
+.block-drag-title { cursor: grab; }
+
+.group-bus-header { gap: 5px; }
+.group-bus-header.selected {
+  border-color: var(--accent);
+  border-style: solid;
+  background: var(--bg-card-selected);
+}
+.group-bus-header.is-locked { border-left: 2px solid var(--warn); }
+
+.quick-eq-feedback {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.55);
+  color: #86efac;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+#btn-quick-eq.applied-flash {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: var(--ok);
+  color: #86efac;
+}
+
+.empty-tracks-notice {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-strong);
+  background: color-mix(in srgb, var(--bg-card) 55%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+/* Overrides de skins para Tanda 4 */
+body[data-skin="gibson_90s"] .quick-eq-feedback,
+body[data-skin="macintosh_classic"] .quick-eq-feedback {
+  background: #dcfce7;
+  border-color: #15803d;
+  color: #064e3b;
+  border-radius: 0;
+}
+body[data-skin="gibson_90s"] .group-bus-header.selected {
+  background: #000080;
+  color: #ffffff;
+}
+body[data-skin="macintosh_classic"] .group-bus-header.selected {
+  background: #333399;
+  color: #ffffff;
+}
+body[data-skin="youtube_2010s"] .quick-eq-feedback {
+  background: #e6f4ea;
+  border-color: #1e8e3e;
+  color: #137333;
+  border-radius: 2px;
+}
+body[data-skin="youtube_2010s"] .group-bus-header.selected {
+  background: #e8f2fc;
+  border-color: #167ac6;
+  color: #111111;
+}
+/* =========================================================================
+   TANDA 5: PANEL ESPACIO & LUFS REDISEÑADO
+   ========================================================================= */
+.floating-window.win-psycho { width: 372px; }
+.psycho-body { display: flex; flex-direction: column; gap: 10px; }
+.psycho-section {
+  background: color-mix(in srgb, var(--bg-card) 60%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 9px;
+}
+.psycho-env-note {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  margin: -3px 0 6px;
+  opacity: 0.82;
+}
+.spectral-balance-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 9.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+.spectral-balance-row span {
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 3px;
+}
+.spectral-balance-row b { color: var(--text-main); }
+
+.psycho-col-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.psycho-col-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+.psycho-col-tools { display: flex; align-items: center; gap: 4px; }
+
+.carve-feedback {
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  border: 1px solid var(--ok);
+  background: rgba(34, 197, 94, 0.14);
+  color: var(--text-main);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+.carve-feedback.is-warn {
+  border-color: var(--warn);
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.collision-card-top { display: flex; align-items: center; gap: 4px; }
+.collision-card-top .collision-item { flex: 1; min-width: 0; }
+.col-ignore-btn { width: 19px; height: 19px; font-size: 10px; opacity: 0.78; }
+.col-ignore-btn:hover { opacity: 1; background: rgba(239, 68, 68, 0.2); border-color: var(--danger); }
+
+.collision-priority-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.col-priority-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-priority-label b { color: var(--text-main); }
+.col-swap-btn { padding: 1px 6px !important; font-size: 9.5px !important; flex-shrink: 0; }
+
+.col-applied-badge {
+  font-size: 10px;
+  color: #86efac;
+  font-weight: 600;
+  padding: 1px 0;
+}
+.col-locked-msg {
+  font-size: 10px;
+  color: var(--warn);
+  padding: 2px 0;
+}
+.collision-actions { flex-wrap: wrap; }
+
+/* Overrides de skins para Tanda 5 */
+body[data-skin="gibson_90s"] .psycho-section,
+body[data-skin="macintosh_classic"] .psycho-section {
+  background: #dfdfdf;
+  border-color: #404040;
+  border-radius: 0;
+}
+body[data-skin="gibson_90s"] .spectral-balance-row span,
+body[data-skin="macintosh_classic"] .spectral-balance-row span {
+  background: #ffffff;
+  color: #111111;
+  border-radius: 0;
+}
+body[data-skin="gibson_90s"] .col-priority-label,
+body[data-skin="gibson_90s"] .col-priority-label b,
+body[data-skin="macintosh_classic"] .col-priority-label,
+body[data-skin="macintosh_classic"] .col-priority-label b { color: #111111; }
+
+body[data-skin="youtube_2010s"] .psycho-section {
+  background: #f8f8f8;
+  border-color: #dddddd;
+  border-radius: 2px;
+}
+body[data-skin="youtube_2010s"] .spectral-balance-row span {
+  background: #ffffff;
+  color: #222222;
+}
+body[data-skin="youtube_2010s"] .spectral-balance-row b,
+body[data-skin="youtube_2010s"] .col-priority-label b { color: #111111; }
+/* =========================================================================
+   TANDA 6: ESCENAS COMPÁS EDITABLE, MINI-TIMELINE & REVERB MULTI-RETURN
+   ========================================================================= */
+.reverb-return-select { width: 100%; font-size: 11px; padding: 4px 7px; }
+
+.scene-bar.editable {
+  cursor: ns-resize;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid transparent;
+  min-width: 40px;
+  text-align: center;
+  user-select: none;
+}
+.scene-bar.editable:hover { border-color: var(--accent); }
+.scene-bar-input {
+  width: 46px;
+  padding: 1px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--bg-app);
+  color: var(--text-main);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  outline: none;
+  user-select: text;
+}
+
+.scenes-mini-timeline {
+  position: relative;
+  height: 26px;
+  margin: 6px 0 8px;
+  border-radius: 6px;
+  background: var(--bg-app);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  cursor: pointer;
+}
+.timeline-segment {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.25);
+}
+.timeline-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+  z-index: 2;
+}
+.timeline-pin-lbl {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font-size: 8.5px;
+  font-weight: 800;
+  color: var(--text-main);
+  background: rgba(0, 0, 0, 0.55);
+  padding: 0 3px;
+  border-radius: 3px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.timeline-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #f8fafc;
+  box-shadow: 0 0 6px #ffffff;
+  z-index: 3;
+  pointer-events: none;
+}
+
+body[data-skin="gibson_90s"] .scenes-mini-timeline,
+body[data-skin="macintosh_classic"] .scenes-mini-timeline {
+  background: #ffffff;
+  border-color: #404040;
+  border-radius: 0;
+}
+body[data-skin="gibson_90s"] .timeline-playhead,
+body[data-skin="macintosh_classic"] .timeline-playhead {
+  background: #dc2626;
+  box-shadow: none;
+}
+body[data-skin="youtube_2010s"] .scenes-mini-timeline {
+  background: #f4f4f4;
+  border-color: #cccccc;
+  border-radius: 2px;
+}
+body[data-skin="youtube_2010s"] .timeline-playhead {
+  background: #cc181e;
+  box-shadow: none;
+}
+
+/* =========================================================================
+   v0.0.92: REMAPEAR PISTAS & PISTA DE REFERENCIA (REF)
+   ========================================================================= */
+.ref-badge {
+  flex-shrink: 0;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.65);
+}
+.track-item.is-reference {
+  border-left: 2px dashed #f59e0b;
+  background: color-mix(in srgb, var(--bg-card) 86%, #f59e0b 14%);
+}
+
+.remap-modal-card {
+  width: min(860px, 95vw);
+  max-height: 90vh;
+}
+.remap-modal-body {
+  gap: 10px;
+}
+.remap-toolbar {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  align-items: end;
+}
+@media (max-width: 680px) {
+  .remap-toolbar { grid-template-columns: 1fr; }
+}
+.remap-toolbar-field { display: flex; flex-direction: column; gap: 3px; }
+.remap-toolbar-field label { font-size: 11px; font-weight: 700; color: var(--text-muted); }
+.remap-toolbar-actions { display: flex; gap: 6px; align-items: center; }
+
+.remap-filter-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.remap-table-wrap {
+  max-height: 330px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-app);
+}
+.remap-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.remap-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-card);
+  color: var(--text-muted);
+  text-align: left;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-strong);
+}
+.remap-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.remap-table tr:last-child td { border-bottom: none; }
+.remap-row-changed { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.remap-row-ref { background: rgba(245, 158, 11, 0.09); }
+
+.remap-track-main { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.remap-track-name { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remap-track-meta { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
+.remap-tag {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.remap-select { width: 100%; min-width: 120px; padding: 3px 6px; font-size: 11px; }
+.remap-info-cell { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+.remap-suggest-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-card));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.remap-mode-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.remap-mode-title { font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.remap-radio-row, .remap-color-opt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.remap-color-opt {
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+/* Overrides de skins para Remap & REF */
+body[data-skin="gibson_90s"] .remap-table-wrap,
+body[data-skin="gibson_90s"] .remap-mode-box,
+body[data-skin="macintosh_classic"] .remap-table-wrap,
+body[data-skin="macintosh_classic"] .remap-mode-box {
+  background: #ffffff;
+  color: #111111;
+  border-color: #404040;
+  border-radius: 0;
+}
+body[data-skin="gibson_90s"] .remap-table th,
+body[data-skin="macintosh_classic"] .remap-table th {
+  background: #dfdfdf;
+  color: #111111;
+}
+body[data-skin="gibson_90s"] .ref-badge,
+body[data-skin="macintosh_classic"] .ref-badge {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #92400e;
+}
+body[data-skin="youtube_2010s"] .remap-table-wrap,
+body[data-skin="youtube_2010s"] .remap-mode-box {
+  background: #ffffff;
+  color: #222222;
+  border-color: #cccccc;
+  border-radius: 2px;
+}
+body[data-skin="youtube_2010s"] .remap-table th {
+  background: #f1f1f1;
+  color: #222222;
+}
+body[data-skin="youtube_2010s"] .ref-badge {
+  background: #fff3cd;
+  color: #92400e;
+  border-color: #d97706;
+}

@@ -172,9 +172,10 @@ export class StartScreenUI {
           <p class="start-subtitle">Mezclador espacial en tiempo real para Ableton Live · Inspirado en <i>The Art of Mixing</i> de David Gibson.</p>
         </div>
 
-        <div class="start-actions">
+        <div class="start-actions" style="flex-wrap:wrap;">
           <button type="button" id="btn-start-live" class="primary start-btn">🎚 Conectar a Ableton Live</button>
           <button type="button" id="btn-start-demo" class="start-btn">🎛 Entrar en Modo Demo</button>
+          <button type="button" id="btn-start-template" class="start-btn" style="flex-basis:100%;">✨ Nuevo proyecto desde Template</button>
         </div>
 
         <div class="start-footer">
@@ -262,6 +263,7 @@ export class StartScreenUI {
     return new Promise((resolve) => {
       const btnLive = this.startEl.querySelector("#btn-start-live");
       const btnDemo = this.startEl.querySelector("#btn-start-demo");
+      const btnTpl = this.startEl.querySelector("#btn-start-template");
       const chkSkip = this.startEl.querySelector("#chk-skip-start");
       const envHint = this.startEl.querySelector("#start-env-hint");
 
@@ -283,6 +285,7 @@ export class StartScreenUI {
         document.removeEventListener("keydown", onKey);
         btnLive.onclick = null;
         btnDemo.onclick = null;
+        if (btnTpl) btnTpl.onclick = null;
 
         this.startEl.classList.add("fade-out");
         setTimeout(() => {
@@ -301,6 +304,7 @@ export class StartScreenUI {
 
       btnLive.onclick = () => finish("live");
       btnDemo.onclick = () => finish("demo");
+      if (btnTpl) btnTpl.onclick = () => finish("template");
       document.addEventListener("keydown", onKey);
     });
   }

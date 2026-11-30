@@ -7,6 +7,8 @@
 //   Camas / Pads / Fondo:    -7.0 .. -10.8 dB + Reverb Send A
 
 import { dbToAbletonVol, abletonVolToDb, clamp } from "../engine/psychoacoustics.js";
+import { ROLES } from "./roles.js";
+import { resolveColorTemplateMap } from "./colorTemplates.js";
 
 const db = (val) => Number(dbToAbletonVol(val).toFixed(3));
 
@@ -304,7 +306,7 @@ export function computePresetRelativeOffsetDb(preset, tracks = []) {
   let count = 0;
 
   for (const t of tracks) {
-    if (!t || t.locked || t.isGroup) continue;
+    if (!t || t.locked || t.isGroup || t.isReference) continue;
     const cfg = preset.roles[t.role];
     if (!cfg) continue;
 
@@ -336,4 +338,152 @@ export function resolvePresetTrackVol(targetVol, offsetDb = 0) {
   const baseDb = abletonVolToDb(targetVol);
   if (!Number.isFinite(baseDb)) return targetVol;
   return dbToAbletonVol(clamp(baseDb + offsetDb, -42, 5.5));
+}
+
+// =========================================================================
+// TEMPLATES DE PROYECTO NUEVO (Basados en PRESETS + ROLES)
+// =========================================================================
+export const PROJECT_TEMPLATES = {
+  rock_alt: {
+    id: "rock_alt",
+    name: "Rock / Alt Rock",
+    presetKey: "visual_g_alt_rock",
+    desc: "Banda completa: batería (Kick, Snare, HH, OH), bajo, guitarras L/R + Lead y voces.",
+    tracks: [
+      { name: "Kick",         role: "kick",         type: "audio", vGroupName: "Drums" },
+      { name: "Snare",        role: "snare",        type: "audio", vGroupName: "Drums" },
+      { name: "Hi-Hat",       role: "hihat",        type: "audio", vGroupName: "Drums" },
+      { name: "Overheads",    role: "overhead",     type: "audio", vGroupName: "Drums" },
+      { name: "Bass",         role: "bass",         type: "audio" },
+      { name: "Rhythm Gtr L", role: "rhythm_gtr_l", type: "audio", vGroupName: "Guitars" },
+      { name: "Rhythm Gtr R", role: "rhythm_gtr_r", type: "audio", vGroupName: "Guitars" },
+      { name: "Lead Guitar",  role: "lead_gtr",     type: "audio", vGroupName: "Guitars" },
+      { name: "Lead Vocal",   role: "lead_vox",     type: "audio", vGroupName: "Vocals" },
+      { name: "Backing Vox",  role: "backing_vox",  type: "audio", vGroupName: "Vocals" },
+    ],
+  },
+  trap_urbano: {
+    id: "trap_urbano",
+    name: "Trap / Urbano",
+    presetKey: "visual_c_rap",
+    desc: "808 protagonista, kick seco, snare/clap, hi-hat abierto, melodías y voces al frente.",
+    tracks: [
+      { name: "808 Sub",      role: "sub_808",     type: "audio", vGroupName: "Drums & 808" },
+      { name: "Kick",         role: "kick",        type: "audio", vGroupName: "Drums & 808" },
+      { name: "Snare / Clap", role: "snare",       type: "audio", vGroupName: "Drums & 808" },
+      { name: "Hi-Hat",       role: "hihat",       type: "audio", vGroupName: "Drums & 808" },
+      { name: "Bass Synth",   role: "bass",        type: "audio", vGroupName: "Melódicos" },
+      { name: "Keys / Bell",  role: "piano_keys",  type: "midi",  vGroupName: "Melódicos" },
+      { name: "Pad Atmos",    role: "synth_pad",   type: "midi",  vGroupName: "Melódicos" },
+      { name: "Lead Vocal",   role: "lead_vox",    type: "audio", vGroupName: "Vocals" },
+      { name: "Adlibs / BGV", role: "backing_vox", type: "audio", vGroupName: "Vocals" },
+    ],
+  },
+  electronica: {
+    id: "electronica",
+    name: "Electrónica / Club",
+    presetKey: "visual_a_electronica",
+    desc: "Low end sólido (Kick + Sub + Bass estéreo), percusión arriba, sintes anchos y vocal FX.",
+    tracks: [
+      { name: "Kick",         role: "kick",       type: "audio", vGroupName: "Rhythm" },
+      { name: "Sub 808",      role: "sub_808",    type: "midi",  vGroupName: "Rhythm" },
+      { name: "Bassline",     role: "bass",       type: "midi",  vGroupName: "Rhythm" },
+      { name: "Clap / Snare", role: "snare",      type: "audio", vGroupName: "Rhythm" },
+      { name: "Hi-Hat",       role: "hihat",      type: "audio", vGroupName: "Rhythm" },
+      { name: "Tops / Perc",  role: "overhead",   type: "audio", vGroupName: "Rhythm" },
+      { name: "Lead Synth",   role: "piano_keys", type: "midi",  vGroupName: "Synths" },
+      { name: "Pad / Atmos",  role: "synth_pad",  type: "midi",  vGroupName: "Synths" },
+      { name: "Vocal Hook",   role: "lead_vox",   type: "audio" },
+    ],
+  },
+  pop_acustico: {
+    id: "pop_acustico",
+    name: "Pop / Acústico",
+    presetKey: "visual_y_indie_ballad",
+    desc: "Voz principal al frente, acústicas abiertas L/R, piano, pad suave y base cálida.",
+    tracks: [
+      { name: "Kick",           role: "kick",         type: "audio", vGroupName: "Drums" },
+      { name: "Snare",          role: "snare",        type: "audio", vGroupName: "Drums" },
+      { name: "Overheads",      role: "overhead",     type: "audio", vGroupName: "Drums" },
+      { name: "Bass",           role: "bass",         type: "audio" },
+      { name: "Acoustic Gtr L", role: "rhythm_gtr_l", type: "audio", vGroupName: "Strings & Keys" },
+      { name: "Acoustic Gtr R", role: "rhythm_gtr_r", type: "audio", vGroupName: "Strings & Keys" },
+      { name: "Piano",          role: "piano_keys",   type: "midi",  vGroupName: "Strings & Keys" },
+      { name: "Warm Pad",       role: "synth_pad",    type: "midi",  vGroupName: "Strings & Keys" },
+      { name: "Lead Vocal",     role: "lead_vox",     type: "audio", vGroupName: "Vocals" },
+      { name: "Backing Vox",    role: "backing_vox",  type: "audio", vGroupName: "Vocals" },
+    ],
+  },
+  heavy_metal: {
+    id: "heavy_metal",
+    name: "Heavy Metal",
+    presetKey: "visual_e_heavy_metal",
+    desc: "Kit completo con Toms/Floor Tom, bajo compacto, muro de guitarras L/R y Lead.",
+    tracks: [
+      { name: "Kick",         role: "kick",         type: "audio", vGroupName: "Drums" },
+      { name: "Snare",        role: "snare",        type: "audio", vGroupName: "Drums" },
+      { name: "Toms",         role: "tom",          type: "audio", vGroupName: "Drums" },
+      { name: "Floor Tom",    role: "floor_tom",    type: "audio", vGroupName: "Drums" },
+      { name: "Hi-Hat",       role: "hihat",        type: "audio", vGroupName: "Drums" },
+      { name: "Overheads",    role: "overhead",     type: "audio", vGroupName: "Drums" },
+      { name: "Bass",         role: "bass",         type: "audio" },
+      { name: "Rhythm Gtr L", role: "rhythm_gtr_l", type: "audio", vGroupName: "Guitars" },
+      { name: "Rhythm Gtr R", role: "rhythm_gtr_r", type: "audio", vGroupName: "Guitars" },
+      { name: "Lead Guitar",  role: "lead_gtr",     type: "audio", vGroupName: "Guitars" },
+      { name: "Lead Vocal",   role: "lead_vox",     type: "audio" },
+    ],
+  },
+  jazz_acustico: {
+    id: "jazz_acustico",
+    name: "Jazz / Acústico Asimétrico",
+    presetKey: "visual_h_acoustic_jazz",
+    desc: "Escena de club abierta: contrabajo a la derecha, piano a la izquierda y batería orgánica.",
+    tracks: [
+      { name: "Kick",         role: "kick",       type: "audio", vGroupName: "Drums" },
+      { name: "Snare",        role: "snare",      type: "audio", vGroupName: "Drums" },
+      { name: "Ride / Hat",   role: "hihat",      type: "audio", vGroupName: "Drums" },
+      { name: "Overheads",    role: "overhead",   type: "audio", vGroupName: "Drums" },
+      { name: "Upright Bass", role: "bass",       type: "audio" },
+      { name: "Piano",        role: "piano_keys", type: "audio" },
+      { name: "Jazz Guitar",  role: "guitar",     type: "audio" },
+      { name: "Lead Vocal",   role: "lead_vox",   type: "audio" },
+    ],
+  },
+};
+
+export function buildProjectTemplate(
+  templateKey = "rock_alt",
+  colorTemplateKey = "art_of_mixing",
+  customRoleColors = {}
+) {
+  const tpl = PROJECT_TEMPLATES[templateKey] || PROJECT_TEMPLATES.rock_alt;
+  const preset = PRESETS[tpl.presetKey] || PRESETS.visual_g_alt_rock;
+  const colorMap = resolveColorTemplateMap(colorTemplateKey, customRoleColors);
+
+  const tracks = tpl.tracks.map((item) => {
+    const roleCfg = ROLES[item.role] || ROLES.other;
+    const mixCfg = preset.roles?.[item.role] || {};
+    return {
+      name: item.name,
+      role: item.role,
+      type: item.type || "audio",
+      vGroupName: item.vGroupName || null,
+      pan: typeof mixCfg.pan === "number" ? mixCfg.pan : 0,
+      vol: typeof mixCfg.vol === "number" ? mixCfg.vol : db(-4.0),
+      sendA: typeof mixCfg.sendA === "number" ? mixCfg.sendA : 0.10,
+      y: typeof mixCfg.y === "number" ? mixCfg.y : roleCfg.defaultY,
+      shape: mixCfg.shape || roleCfg.shape || "sphere",
+      colorHex: colorMap[item.role] || colorMap.other || "#3b82f6",
+    };
+  });
+
+  return {
+    id: tpl.id,
+    name: tpl.name,
+    desc: tpl.desc,
+    presetKey: tpl.presetKey,
+    lufsTarget: preset.lufsTarget || "indie",
+    reverb: preset.reverb || { decay: 0.45, predelay: 0.22 },
+    tracks,
+  };
 }

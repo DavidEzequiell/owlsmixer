@@ -36,7 +36,7 @@ export function formatPan(pan) {
   return pan < 0 ? `${Math.round(-pan * 50)}L` : `${Math.round(pan * 50)}R`;
 }
 
-export const APP_VERSION = "0.0.9";
+export const APP_VERSION = "0.0.92";
 
 const SETTINGS_KEY = "owls3d_settings_v3";
 const SESSIONS_INDEX_KEY = "owls3d_sessions_index_v1";
@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS = {
   showTrackIcons: true,    // Iconos de instrumento en el 3D
   showTrackNames: true,    // Nombres de pista en texto en el 3D
   autoFadeSilent: false,   // Atenuar/ocultar pistas sin señal durante Play
+  hideEmptyTracks: true,   // Ocultar pistas vacías (sin clips, sin In, sin señal)
   presetRelativeVol: false,// Aplicar presets conservando volumen promedio actual
   colorTemplate: "art_of_mixing",
   customRoleColors: {},    // Colores personalizados por rol
@@ -62,6 +63,7 @@ const DEFAULT_SETTINGS = {
   showCollisions: true,    // Detector Solar Eclipse en 3D
   lufsTarget: "indie",     // streaming | indie | heavy | acoustic
   autoSize: true,          // Crest Factor + corte <300Hz en EQ
+  graphicsQuality: "balanced",
   skin: "gibson_dark",
 };
 
@@ -107,13 +109,19 @@ class Store extends EventTarget {
     this.tracks = [];
     this.virtualGroups = [];
     this.collapsedGroups = new Set();
+    this.ignoredCollisions = new Set();
     this.selectedIds = new Set();
     this.isPlaying = false;
     this.showBuses = true;
     this.settings = loadSettings();
 
+    this.reverbReturns = [];
+    this.selectedReverbIndex = 0;
     this.reverbInfo = {
       connected: false,
+      returnIndex: 0,
+      returnLetter: "A",
+      returnName: "Return A",
       deviceName: "Sin Return A",
       adapterName: null,
       decay: 0.45,
@@ -154,6 +162,7 @@ class Store extends EventTarget {
     this.flashFreeze = false;
     this.scenes = [];
     this.scenesAutoEnabled = false;
+    this.syncLocators = false;
     this.currentSongBeat = 0;
     this.lastSceneRuleId = null;
 
@@ -223,9 +232,11 @@ class Store extends EventTarget {
     this.dryReturnSnapshot = null;
     this.virtualGroups = [];
     this.collapsedGroups.clear();
+    this.ignoredCollisions.clear();
     this.selectedIds.clear();
     this.scenes = [];
     this.scenesAutoEnabled = false;
+    this.syncLocators = false;
     this.lastSceneRuleId = null;
     this._restoredSessionKey = null;
     this.lastAutosaveAt = null;
@@ -246,6 +257,22 @@ class Store extends EventTarget {
       }
     }
     if (changed) this.emit("selection");
+  }
+
+  collisionPairKey(idA, idB) {
+    return [String(idA), String(idB)].sort().join("|");
+  }
+
+  ignoreCollision(idA, idB) {
+    this.ignoredCollisions.add(this.collisionPairKey(idA, idB));
+    this.scheduleSessionSave();
+    this.emit("request-mix-analysis");
+  }
+
+  clearIgnoredCollisions() {
+    this.ignoredCollisions.clear();
+    this.scheduleSessionSave();
+    this.emit("request-mix-analysis");
   }
 
   getTrackById(id) {
@@ -274,6 +301,19 @@ class Store extends EventTarget {
     else this.selectedIds.add(sid);
     this.emit("selection");
   }
+  setTrackReference(trackId, val, recordHistory = true) {
+    const t = this.getTrackById(trackId);
+    if (!t || t.isGroup) return false;
+    const next = Boolean(val);
+    if (Boolean(t.isReference) === next) return false;
+    if (recordHistory) this.pushHistory(this.captureSnapshot());
+    t.isReference = next;
+    this.scheduleSessionSave();
+    this.emit("track-changed", t);
+    this.emit("groups");
+    this.emit("request-mix-analysis");
+    return true;
+  }
 
   captureSnapshot() {
     return {
@@ -295,6 +335,7 @@ class Store extends EventTarget {
         sizeScale: t.sizeScale ?? 1.0,
         hidden: t.hidden,
         locked: t.locked,
+        isReference: Boolean(t.isReference),
         vGroupId: t.vGroupId,
         eqBands: t.eq?.bound
           ? t.eq.bands.map((b) => ({
@@ -391,18 +432,22 @@ class Store extends EventTarget {
     return {
       reverb: baseSnap.reverb,
       virtualGroups: baseSnap.virtualGroups,
-      tracks: baseSnap.tracks.map((t) => ({
-        ...t,
-        pan: 0,
-        vol: 0.85, // 0.0 dB neutro de Ableton Live
-        sendA: 0,
-        y: ROLES[t.role]?.defaultY ?? 0,
-        shape: "sphere",
-        sizeScale: 1.0,
-        eqBands: Array.isArray(t.eqBands)
-          ? t.eqBands.map((b) => ({ ...b, on: false }))
-          : null,
-      })),
+      tracks: baseSnap.tracks.map((t) =>
+        t.isReference
+          ? { ...t }
+          : {
+              ...t,
+              pan: 0,
+              vol: 0.85, // 0.0 dB neutro de Ableton Live
+              sendA: 0,
+              y: ROLES[t.role]?.defaultY ?? 0,
+              shape: "sphere",
+              sizeScale: 1.0,
+              eqBands: Array.isArray(t.eqBands)
+                ? t.eqBands.map((b) => ({ ...b, on: false }))
+                : null,
+            }
+      ),
     };
   }
 
@@ -526,10 +571,12 @@ class Store extends EventTarget {
       updatedAt: now,
       virtualGroups: this.virtualGroups.map((g) => ({ ...g })),
       collapsedGroups: Array.from(this.collapsedGroups),
+      ignoredCollisions: Array.from(this.ignoredCollisions),
       banks: this.banks,
       activeBank: this.activeBank,
       scenes: this.scenes,
       scenesAutoEnabled: this.scenesAutoEnabled,
+      syncLocators: Boolean(this.syncLocators),
       tracksMeta: this.tracks.map((t) => ({
         id: t.id,
         name: t.name,
@@ -540,6 +587,7 @@ class Store extends EventTarget {
         sizeScale: t.sizeScale ?? 1.0,
         hidden: Boolean(t.hidden),
         locked: Boolean(t.locked),
+        isReference: Boolean(t.isReference),
         vGroupId: t.vGroupId || null,
       })),
     };
@@ -578,6 +626,9 @@ class Store extends EventTarget {
     if (Array.isArray(data.collapsedGroups)) {
       this.collapsedGroups = new Set(data.collapsedGroups.map(String));
     }
+    if (Array.isArray(data.ignoredCollisions)) {
+      this.ignoredCollisions = new Set(data.ignoredCollisions.map(String));
+    }
 
     const unusedMeta = [...data.tracksMeta];
     const takeMatch = (track) => {
@@ -592,7 +643,8 @@ class Store extends EventTarget {
       return unusedMeta.splice(idx, 1)[0];
     };
 
-    for (const t of this.tracks) {
+    for (const t of tracks) {
+    if (t.isGroup || t.isReference || t.hidden || t._isSilentHidden) continue;
       const meta = takeMatch(t);
       if (!meta) continue;
       if (meta.role && ROLES[meta.role]) t.role = meta.role;
@@ -620,6 +672,7 @@ class Store extends EventTarget {
     if (Array.isArray(data.scenes)) {
       this.scenes = data.scenes.map((s) => ({ ...s }));
       this.scenesAutoEnabled = Boolean(data.scenesAutoEnabled);
+      this.syncLocators = Boolean(data.syncLocators);
     }
 
     this.lastAutosaveAt = data.updatedAt || Date.now();

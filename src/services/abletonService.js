@@ -5,7 +5,7 @@ import { computePresetRelativeOffsetDb, resolvePresetTrackVol } from "../data/pr
 import { store, clamp, HALF_H } from "../store.js";
 import { computeEqYShift, computeEqLowCutScale, pickCarveBandSlot } from "../data/eqBands.js";
 import {
-  bindReturnAReverb, findTrackEqDevice, findTrackDynamicsDevice, bindDynamicsDevice,
+  bindReturnReverb, findTrackEqDevice, findTrackDynamicsDevice, bindDynamicsDevice,
   bindEqDevice, createDefaultEqBands,
   paramToNorm, normToParam, EQ_FILTER_TYPES,
 } from "../adapters/deviceAdapters.js";
@@ -190,20 +190,38 @@ class AbletonService {
           }
         }
       });
+      try {
+      const uCues = await this.ableton.song.addListener("cue_points", () => {
+        if (store.syncLocators && !this._cueSyncBusy) {
+          this.refreshLocatorsFromLive();
+        }
+      });
+      this.unsubs.push(uCues);
+    } catch {}
     } catch (err) {
       console.warn("Listener current_song_time omitido:", err);
     }
   }
 
   clearListeners() {
-    this.unsubs.forEach((u) => { try { u(); } catch {} });
+    const jobs = [];
+    for (const u of this.unsubs) {
+      try {
+        if (typeof u === "function") jobs.push(Promise.resolve(u()).catch(() => {}));
+      } catch {}
+    }
     this.unsubs = [];
     for (const t of store.tracks) {
       if (Array.isArray(t._ableton?.eqUnsubs)) {
-        t._ableton.eqUnsubs.forEach((u) => { try { u(); } catch {} });
+        for (const u of t._ableton.eqUnsubs) {
+          try {
+            if (typeof u === "function") jobs.push(Promise.resolve(u()).catch(() => {}));
+          } catch {}
+        }
         t._ableton.eqUnsubs = [];
       }
     }
+    return Promise.allSettled(jobs);
   }
 
   async scanAll() {
@@ -309,10 +327,27 @@ class AbletonService {
         }
       };
 
+      const readHasSessionClip = async () => {
+        if (isGroup) return false;
+        try {
+          const slots = await t.get("clip_slots");
+          if (!Array.isArray(slots) || slots.length === 0) return false;
+          for (const s of slots) {
+            if (s.raw?.has_clip) return true;
+          }
+          const flags = await Promise.all(
+            slots.slice(0, 16).map((s) => s.get("has_clip").then(Boolean).catch(() => false))
+          );
+          return flags.some(Boolean);
+        } catch {
+          return false;
+        }
+      };
+
       const devices = await t.get("devices").catch(() => []);
       const [
         vol, pan, sendA, mute, solo, eqMeta, dynMeta,
-        clipRanges, playingSlotIndex, monitoringState, armed,
+        clipRanges, playingSlotIndex, monitoringState, armed, hasSessionClip,
       ] = await Promise.all([
         volParam.get("value"),
         panParam.get("value"),
@@ -325,11 +360,20 @@ class AbletonService {
         readPlayingSlot(),
         readMonitoringState(),
         readArm(),
+        readHasSessionClip(),
       ]);
 
       const prev = prevById.get(id);
       const role = prev ? prev.role : autoDetectRole(name, isGroup);
       const roleCfg = ROLES[role] || ROLES.other;
+
+      const hasAudioOutput = t.raw.has_audio_output !== false;
+      const hasClips =
+        (Array.isArray(clipRanges) && clipRanges.length > 0) ||
+        Boolean(hasSessionClip) ||
+        (playingSlotIndex ?? -1) >= 0;
+      const isLiveInput = monitoringState === 0 || (monitoringState === 1 && Boolean(armed));
+      const isEmpty = !isGroup && (!hasAudioOutput || (!hasClips && !isLiveInput));
 
       const item = {
         id,
@@ -351,14 +395,20 @@ class AbletonService {
         solo,
         hidden: prev?.hidden || false,
         locked: prev?.locked || false,
+        isReference: Boolean(prev?.isReference),
         meter: 0,
         smoothMeter: 0,
         peakEnv: 0,
         rmsEnv: 0,
         crestScale: 1.0,
-        _eqLowCutScale: 1.0,
-        eqCuts: [],
+        _eqLowCutScale: prev?._eqLowCutScale ?? 1.0,
+        _lastEqYShift: prev?._lastEqYShift ?? 0,
+        _airEqManaged: prev?._airEqManaged ?? false,
+        eqCuts: Array.isArray(prev?.eqCuts) ? [...prev.eqCuts] : [],
         _lastCarve: null,
+        hasAudioOutput,
+        hasSessionClip,
+        isEmpty,
         clipRanges,
         playingSlotIndex,
         monitoringState,
@@ -371,6 +421,7 @@ class AbletonService {
           deviceName: eqMeta?.deviceName || null,
           adapterName: eqMeta?.adapter?.label || null,
           bands: createDefaultEqBands(8),
+          needsConfigure: false,
         },
         dynamics: {
           hasDevice: Boolean(dynMeta),
@@ -457,11 +508,19 @@ class AbletonService {
               if (this._batchQuiet) return;
               item._meterL = lvl || 0;
               item.meter = Math.max(item._meterL, item._meterR);
+              if (item.isEmpty && item.meter > 0.025) {
+                item.isEmpty = false;
+                store.emit("groups");
+              }
             }),
             t.addListener("output_meter_right", (lvl) => {
               if (this._batchQuiet) return;
               item._meterR = lvl || 0;
               item.meter = Math.max(item._meterL, item._meterR);
+              if (item.isEmpty && item.meter > 0.025) {
+                item.isEmpty = false;
+                store.emit("groups");
+              }
             })
           );
         }
@@ -470,12 +529,24 @@ class AbletonService {
           listenerJobs.push(
             t.addListener("playing_slot_index", (idx) => {
               item.playingSlotIndex = typeof idx === "number" ? idx : -1;
+              if (item.isEmpty && item.playingSlotIndex >= 0) {
+                item.isEmpty = false;
+                store.emit("groups");
+              }
             }).catch(() => () => {}),
             t.addListener("current_monitoring_state", (st) => {
               item.monitoringState = typeof st === "number" ? st : 1;
+              if (item.isEmpty && item.monitoringState === 0) {
+                item.isEmpty = false;
+                store.emit("groups");
+              }
             }).catch(() => () => {}),
             t.addListener("arm", (v) => {
               item.armed = Boolean(v);
+              if (item.isEmpty && item.armed) {
+                item.isEmpty = false;
+                store.emit("groups");
+              }
             }).catch(() => () => {})
           );
         }
@@ -487,7 +558,6 @@ class AbletonService {
       }
     }
 
-    // Detectar si cambió radicalmente el proyecto de Live respecto al escaneo anterior
     const prevNames = Array.from(prevById.values()).map((t) => `${t.isGroup ? "G" : "T"}:${(t.name || "").trim().toLowerCase()}`);
     const nextNames = nextTracks.map((t) => `${t.isGroup ? "G" : "T"}:${(t.name || "").trim().toLowerCase()}`);
     if (prevNames.length >= 2 && nextNames.length >= 2) {
@@ -507,10 +577,345 @@ class AbletonService {
       store.saveBank("A");
     }
 
-    // Si ya había pistas seleccionadas tras un rescan, bindea su EQ on-demand
     const selWithEq = store.getSelectedTracks().filter((sel) => sel.eq.hasDevice);
     if (selWithEq.length > 0) {
       await runPool(selWithEq, 3, (sel) => this.ensureEqBound(sel));
+    }
+  }
+  // =========================================================================
+  // VALIDACIÓN DE SESIÓN VACÍA & CREACIÓN DE PROYECTO DESDE TEMPLATE
+  // =========================================================================
+  async inspectSessionEmptyState() {
+    if (this.mode === "demo") {
+      return {
+        isEmpty: true,
+        mode: "demo",
+        trackCount: store.tracks.length,
+        defaultEmptyIndices: [],
+        blockingReasons: [],
+        capabilities: {
+          canCreateAudio: true,
+          canCreateMidi: true,
+          canDeleteTrack: true,
+          canCreateDevices: false,
+        },
+      };
+    }
+
+    if (!this.ableton?.song) {
+      return {
+        isEmpty: false,
+        mode: "ableton",
+        trackCount: 0,
+        defaultEmptyIndices: [],
+        blockingReasons: ["No hay conexión activa con Ableton Live."],
+        capabilities: {
+          canCreateAudio: false,
+          canCreateMidi: false,
+          canDeleteTrack: false,
+          canCreateDevices: false,
+        },
+      };
+    }
+
+    const song = this.ableton.song;
+    const tracks = await song.get("tracks").catch(() => []);
+    const list = Array.isArray(tracks) ? tracks : [];
+    const capabilities = {
+      canCreateAudio: typeof song.createAudioTrack === "function",
+      canCreateMidi: typeof song.createMidiTrack === "function",
+      canDeleteTrack: typeof song.deleteTrack === "function",
+      canCreateDevices: false,
+    };
+
+    if (list.length === 0) {
+      return {
+        isEmpty: true,
+        mode: "ableton",
+        trackCount: 0,
+        defaultEmptyIndices: [],
+        blockingReasons: [],
+        capabilities,
+      };
+    }
+
+    const defaultNameRe = /^((\d+\s*[- ]\s*)?(audio|midi)(\s*\d+)?|track\s*\d+)$/i;
+    const blockingReasons = [];
+    const defaultEmptyIndices = [];
+
+    if (list.length > 4) {
+      blockingReasons.push(`La sesión ya tiene ${list.length} pistas.`);
+    }
+
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      const name = (t.raw?.name || "").trim();
+      const [isGroup, devices, arrClips, slots, mixer] = await Promise.all([
+        t.get("is_foldable").then(Boolean).catch(() => false),
+        t.get("devices").catch(() => []),
+        t.get("arrangement_clips").catch(() => []),
+        t.get("clip_slots").catch(() => []),
+        t.get("mixer_device").catch(() => null),
+      ]);
+
+      let hasSessionClip = false;
+      if (Array.isArray(slots) && slots.length > 0) {
+        if (slots.some((s) => s.raw?.has_clip)) {
+          hasSessionClip = true;
+        } else {
+          const flags = await Promise.all(
+            slots.slice(0, 16).map((s) => s.get("has_clip").then(Boolean).catch(() => false))
+          );
+          hasSessionClip = flags.some(Boolean);
+        }
+      }
+
+      let hasMixerEdits = false;
+      if (mixer) {
+        try {
+          const [vp, pp] = await Promise.all([mixer.get("volume"), mixer.get("panning")]);
+          const [v, p] = await Promise.all([vp.get("value"), pp.get("value")]);
+          if (Math.abs((v ?? 0.85) - 0.85) > 0.025 || Math.abs(p ?? 0) > 0.025) {
+            hasMixerEdits = true;
+          }
+        } catch {}
+      }
+
+      const hasDevices = Array.isArray(devices) && devices.length > 0;
+      const hasArrClips = Array.isArray(arrClips) && arrClips.length > 0;
+      const hasCustomName = Boolean(name && !defaultNameRe.test(name));
+
+      const trackReasons = [];
+      if (isGroup) trackReasons.push("es un Grupo");
+      if (hasArrClips || hasSessionClip) trackReasons.push("tiene clips");
+      if (hasDevices) trackReasons.push("tiene devices/plugins");
+      if (hasCustomName) trackReasons.push("tiene nombre personalizado");
+      if (hasMixerEdits) trackReasons.push("tiene ajustes de Pan/Vol");
+
+      if (trackReasons.length > 0) {
+        blockingReasons.push(`"${name || `Track ${i + 1}`}" ${trackReasons.join(", ")}.`);
+      } else {
+        defaultEmptyIndices.push(i);
+      }
+    }
+
+    return {
+      isEmpty: blockingReasons.length === 0,
+      mode: "ableton",
+      trackCount: list.length,
+      defaultEmptyIndices,
+      blockingReasons,
+      capabilities,
+    };
+  }
+
+  async createProjectFromTemplate(template) {
+    if (!template || !Array.isArray(template.tracks) || template.tracks.length === 0) {
+      return { ok: false, reason: "El template seleccionado no tiene pistas configuradas." };
+    }
+    if (this._bankBusy) {
+      return { ok: false, reason: "Hay otra operación de sincronización en curso." };
+    }
+
+    if (this.mode === "demo") {
+      demoService.createSessionFromTemplate(template);
+      return {
+        ok: true,
+        mode: "demo",
+        createdCount: template.tracks.length,
+        deletedDefaultCount: 0,
+        warnings: [],
+        limitations: [
+          "Modo Demo: pistas simuladas en memoria con EQ Eight virtual listo para probar.",
+        ],
+      };
+    }
+
+    const state = await this.inspectSessionEmptyState();
+    if (!state.isEmpty) {
+      return {
+        ok: false,
+        blocked: true,
+        reason: "Para crear un proyecto desde template, abrí un Live Set vacío en Ableton.",
+        details: state.blockingReasons,
+      };
+    }
+
+    if (!state.capabilities.canCreateAudio) {
+      return {
+        ok: false,
+        unsupported: true,
+        reason: "Tu puente AbletonJS actual no expone createAudioTrack().",
+      };
+    }
+
+    this._bankBusy = true;
+    this._batchQuiet = true;
+    this._setBusy(true, `Creando "${template.name}" en Ableton...`);
+    const song = this.ableton.song;
+    const warnings = [];
+    let createdCount = 0;
+    let deletedDefaultCount = 0;
+
+    try {
+      await this.clearListeners();
+      const preTracks = await song.get("tracks").catch(() => []);
+      const existingIds = new Set((preTracks || []).map((t) => String(t.raw?.id)));
+
+      for (let i = 0; i < template.tracks.length; i++) {
+        const tp = template.tracks[i];
+        this._setBusy(true, `Creando pista ${i + 1}/${template.tracks.length}: ${tp.name}...`);
+
+        let newTrack = null;
+        try {
+          if (tp.type === "midi" && state.capabilities.canCreateMidi) {
+            newTrack = await song.createMidiTrack(-1);
+          } else {
+            newTrack = await song.createAudioTrack(-1);
+          }
+        } catch (err) {
+          warnings.push(`No se pudo crear "${tp.name}": ${err?.message || "error LOM"}`);
+          continue;
+        }
+
+        if (!newTrack) continue;
+        createdCount++;
+
+        await newTrack.set("name", tp.name).catch(() => {});
+        if (tp.colorHex) {
+          const nearest = findNearestAbletonColor(normalizeAbletonColor(tp.colorHex));
+          await newTrack.set("color_index", nearest.index).catch(() =>
+            newTrack.set("color", parseInt(nearest.hex.slice(1), 16)).catch(() => {})
+          );
+        }
+
+        try {
+          const mixer = await newTrack.get("mixer_device");
+          const [volParam, panParam, sends] = await Promise.all([
+            mixer.get("volume"),
+            mixer.get("panning"),
+            mixer.get("sends"),
+          ]);
+          const writes = [];
+          if (panParam && typeof tp.pan === "number") {
+            writes.push(panParam.set("value", clamp(tp.pan, -1, 1)).catch(() => {}));
+          }
+          if (volParam && typeof tp.vol === "number") {
+            writes.push(volParam.set("value", clamp(tp.vol, 0, 1)).catch(() => {}));
+          }
+          if (sends?.[0] && typeof tp.sendA === "number") {
+            writes.push(sends[0].set("value", clamp(tp.sendA, 0, 1)).catch(() => {}));
+          }
+          if (writes.length > 0) await Promise.all(writes);
+        } catch {
+          warnings.push(`Mixer parcial en "${tp.name}".`);
+        }
+      }
+
+      if (createdCount === 0) {
+        return {
+          ok: false,
+          unsupported: true,
+          reason: "AbletonJS no pudo crear ninguna pista nueva en el Live Set.",
+          details: warnings,
+        };
+      }
+
+      // Borrar pistas vacías por defecto solo después de crear las nuevas (Live no permite 0 pistas)
+      if (state.capabilities.canDeleteTrack && state.defaultEmptyIndices.length > 0) {
+        const desc = [...state.defaultEmptyIndices].sort((a, b) => b - a);
+        for (const idx of desc) {
+          try {
+            await song.deleteTrack(idx);
+            deletedDefaultCount++;
+          } catch {}
+        }
+      }
+
+      // Si no hay Return A, intentar crearlo
+      let hasReturnA = false;
+      try {
+        const rets = await song.get("return_tracks");
+        hasReturnA = Array.isArray(rets) && rets.length > 0;
+        if (!hasReturnA && typeof song.createReturnTrack === "function") {
+          await song.createReturnTrack();
+          hasReturnA = true;
+        }
+      } catch {}
+
+      store.resetSessionState();
+      await this.scanAll();
+
+      // Asignar roles, alturas Y, formas y grupos virtuales a las pistas recién creadas
+      const createdTracks = store.tracks.filter((t) => !existingIds.has(t.id));
+      const vGroupByName = new Map();
+      const targetPool = createdTracks.length === template.tracks.length ? createdTracks : store.tracks;
+
+      for (let i = 0; i < template.tracks.length; i++) {
+        const tp = template.tracks[i];
+        const liveItem = targetPool[i];
+        if (!liveItem) continue;
+
+        const role = ROLES[tp.role] ? tp.role : "other";
+        const roleCfg = ROLES[role];
+        liveItem.role = role;
+        liveItem.shape = tp.shape || roleCfg.shape || "sphere";
+        liveItem.y = typeof tp.y === "number" ? tp.y : roleCfg.defaultY;
+        liveItem.isReference = false;
+
+        if (tp.vGroupName) {
+          const key = tp.vGroupName.trim().toLowerCase();
+          if (!vGroupByName.has(key)) {
+            vGroupByName.set(key, store.createVirtualGroup(tp.vGroupName.trim()).id);
+          }
+          liveItem.vGroupId = vGroupByName.get(key);
+        }
+      }
+
+      if (template.lufsTarget) {
+        store.updateSettings({ lufsTarget: template.lufsTarget });
+      }
+      if (template.reverb && store.reverbInfo.connected) {
+        this.setReverbDecay(template.reverb.decay ?? 0.45, true);
+        this.setReverbPredelay(template.reverb.predelay ?? 0.2, true);
+      }
+
+      store.saveBank("A");
+      store.saveSessionNow();
+
+      let unhidEmpty = false;
+      if (store.settings.hideEmptyTracks) {
+        store.updateSettings({ hideEmptyTracks: false });
+        unhidEmpty = true;
+      }
+      store.emit("groups");
+      store.emit("snapshot-applied");
+      store.emit("banks-changed");
+
+      const limitations = [
+        "AbletonJS (Live Object Model) no permite insertar plugins nativos ni VST automáticamente: agregá EQ Eight / Pro-Q 3 en las pistas que quieras ecualizar desde 3D y una Reverb en Return A.",
+      ];
+      if (unhidEmpty) {
+        limitations.push('Se desactivó "Ocultar pistas vacías" para que veas las pistas nuevas en el 3D antes de grabar clips.');
+      }
+
+      if (!state.capabilities.canDeleteTrack && state.defaultEmptyIndices.length > 0) {
+        limitations.push("Eliminá manualmente las pistas vacías iniciales si quedaron en el Live Set.");
+      }
+
+      return {
+        ok: true,
+        mode: "ableton",
+        createdCount,
+        deletedDefaultCount,
+        hasReturnA,
+        warnings,
+        limitations,
+      };
+    } finally {
+      this._batchQuiet = false;
+      this._bankBusy = false;
+      this._setBusy(false, "");
     }
   }
 
@@ -541,6 +946,14 @@ class AbletonService {
         const binding = await bindEqDevice(item._ableton.eqDevice, item._ableton.eqAdapter);
         if (!binding) return false;
 
+        if (binding.controllableCount === 0) {
+          item.eq.bound = false;
+          item.eq.needsConfigure = true;
+          store.emit("eq-changed", item);
+          return false;
+        }
+        item.eq.needsConfigure = false;
+
         item._ableton.eqBinding = binding;
         item._ableton.eqBandSetters = new Array(binding.bands.length);
 
@@ -552,10 +965,16 @@ class AbletonService {
         const rawBands = await Promise.all(
           binding.bands.map((bp, i) => {
             const bandState = item.eq.bands[i];
+            const defaults = binding.adapter.getBandDefaults?.(i);
+            if (defaults) {
+              bandState.type = defaults.type;
+              bandState.freqHz = defaults.freqHz;
+            }
             return Promise.all([
               bp.onParam ? bp.onParam.get("value") : 0,
-              bp.typeParam ? bp.typeParam.get("value") : bandState.type,
-              bp.freqParam ? bp.freqParam.get("value") : 0.5,
+              bp.enabledParam ? bp.enabledParam.get("value") : 1,
+              bp.typeParam ? bp.typeParam.get("value") : null,
+              bp.freqParam ? bp.freqParam.get("value") : null,
               bp.gainParam ? bp.gainParam.get("value") : 0,
               bp.qParam ? bp.qParam.get("value") : 0.38,
             ]);
@@ -566,7 +985,7 @@ class AbletonService {
         for (let i = 0; i < binding.bands.length; i++) {
           const bp = binding.bands[i];
           const bandState = item.eq.bands[i];
-          const [rawOn, rawType, rawFreq, rawGain, rawQ] = rawBands[i];
+          const [rawOn, rawEnabled, rawType, rawFreq, rawGain, rawQ] = rawBands[i];
 
           const rawToGainDb = (val) =>
             typeof binding.adapter.gainParamToDb === "function"
@@ -576,12 +995,18 @@ class AbletonService {
             typeof binding.adapter.dbToGainParam === "function"
               ? binding.adapter.dbToGainParam(bp.gainParam, dbVal)
               : clamp(dbVal, bp.gainParam?._bounds?.min ?? -15, bp.gainParam?._bounds?.max ?? 15);
+          const rawToEqType = (val) =>
+            typeof binding.adapter.typeParamToEqType === "function"
+              ? binding.adapter.typeParamToEqType(bp.typeParam, val)
+              : Math.round(Number(val) ?? bandState.type);
 
-          bandState.on = Boolean(rawOn >= 0.5);
-          bandState.type = Math.round(rawType ?? bandState.type);
-          bandState.freqHz = bp.freqParam
-            ? binding.adapter.normToFreq(paramToNorm(bp.freqParam, rawFreq))
-            : bandState.freqHz;
+          bandState._rawOn = Boolean(rawOn >= 0.5);
+          bandState._rawEnabled = !bp.enabledParam || Boolean(rawEnabled >= 0.5);
+          bandState.on = bandState._rawOn && bandState._rawEnabled;
+          if (bp.typeParam && rawType !== null) bandState.type = rawToEqType(rawType);
+          if (bp.freqParam && rawFreq !== null) {
+            bandState.freqHz = binding.adapter.normToFreq(paramToNorm(bp.freqParam, rawFreq));
+          }
           bandState.gainDb = bp.gainParam ? rawToGainDb(rawGain) : 0;
           bandState.q = bp.qParam ? paramToNorm(bp.qParam, rawQ) : 0.38;
 
@@ -615,8 +1040,17 @@ class AbletonService {
             );
           };
 
-          queueAttach(bp.onParam, (v) => { bandState.on = Boolean(v >= 0.5); });
-          queueAttach(bp.typeParam, (v) => { bandState.type = Math.round(v); });
+          queueAttach(bp.onParam, (v) => {
+            bandState._rawOn = Boolean(v >= 0.5);
+            bandState.on = bandState._rawOn && bandState._rawEnabled;
+          });
+          if (bp.enabledParam) {
+            queueAttach(bp.enabledParam, (v) => {
+              bandState._rawEnabled = Boolean(v >= 0.5);
+              bandState.on = bandState._rawOn && bandState._rawEnabled;
+            });
+          }
+          queueAttach(bp.typeParam, (v) => { bandState.type = rawToEqType(v); });
           queueAttach(bp.freqParam, (v) => {
             bandState.freqHz = binding.adapter.normToFreq(paramToNorm(bp.freqParam, v));
           });
@@ -633,11 +1067,15 @@ class AbletonService {
           this.syncEqToTrackY(item);
           store.emit("eq-changed", item);
         } else {
-          item._eqLowCutScale = computeEqLowCutScale(item.eq.bands);
+          const baseY = ROLES[item.role]?.defaultY ?? 0;
+          item._eqLowCutScale = computeEqLowCutScale(item.eq.bands, { baseY });
           item.eqCuts = item.eq.bands
             .filter((b) => b.on && b.gainDb < -0.5 && b.type >= 2 && b.type <= 5)
             .map((b) => ({ freqHz: b.freqHz, gainDb: b.gainDb }));
-          item._lastEqYShift = computeEqYShift(item.eq.bands);
+          item._lastEqYShift = computeEqYShift(item.eq.bands, {
+            excludeBandIndex: item._airEqManaged ? 7 : -1,
+            baseY,
+          });
         }
         return true;
       } catch (err) {
@@ -659,6 +1097,7 @@ class AbletonService {
       if (!ok) return;
     }
 
+    const adapter = item._ableton.eqBinding?.adapter;
     const bp = item._ableton.eqBinding?.bands?.[bandIndex];
     const setters = item._ableton.eqBandSetters?.[bandIndex];
     const band = item.eq.bands?.[bandIndex];
@@ -666,28 +1105,44 @@ class AbletonService {
 
     if (recordHistory) store.pushHistory(store.captureSnapshot());
 
-    band._localWriteUntil = performance.now() + (force ? 950 : 280);
+    band._localWriteUntil = performance.now() + (force ? 950 : 380);
 
     const writes = [];
     if (typeof patch.on === "boolean") {
       band.on = patch.on;
-      if (bp.onParam) writes.push(bp.onParam.set("value", band.on ? 1 : 0).catch(() => {}));
+      if (patch.on) {
+        band._rawOn = true;
+        band._rawEnabled = true;
+        if (bp.onParam) writes.push(bp.onParam.set("value", 1).catch(() => {}));
+        if (bp.enabledParam) writes.push(bp.enabledParam.set("value", 1).catch(() => {}));
+      } else if (bp.enabledParam) {
+        band._rawEnabled = false;
+        writes.push(bp.enabledParam.set("value", 0).catch(() => {}));
+      } else {
+        band._rawOn = false;
+        if (bp.onParam) writes.push(bp.onParam.set("value", 0).catch(() => {}));
+      }
     }
     if (typeof patch.type === "number") {
       band.type = Math.round(clamp(patch.type, 0, 7));
-      if (bp.typeParam) writes.push(bp.typeParam.set("value", band.type).catch(() => {}));
+      if (bp.typeParam) {
+        const targetType = typeof adapter?.eqTypeToTypeParam === "function"
+          ? adapter.eqTypeToTypeParam(bp.typeParam, band.type)
+          : band.type;
+        writes.push(bp.typeParam.set("value", targetType).catch(() => {}));
+      }
     }
     if (typeof patch.freqHz === "number") {
-      band.freqHz = clamp(patch.freqHz, 10, 22000);
+      const maxHz = adapter?.maxFreq || 22000;
+      band.freqHz = clamp(patch.freqHz, 10, maxHz);
       if (immediate && bp.freqParam) {
-        const n = item._ableton.eqBinding.adapter.freqToNorm(band.freqHz);
+        const n = adapter.freqToNorm(band.freqHz);
         writes.push(bp.freqParam.set("value", normToParam(bp.freqParam, n)).catch(() => {}));
       } else {
         setters?.setFreq?.(band.freqHz, false);
       }
     }
     if (typeof patch.gainDb === "number") {
-      const adapter = item._ableton.eqBinding?.adapter;
       band.gainDb = clamp(patch.gainDb, -18, 18);
       if (immediate && bp.gainParam) {
         const targetVal = typeof adapter?.dbToGainParam === "function"
@@ -721,6 +1176,7 @@ class AbletonService {
     if (!ok) return false;
 
     if (recordHistory) store.pushHistory(store.captureSnapshot());
+    item._airEqManaged = false;
 
     await Promise.all(
       bandConfigs.map((cfg) => {
@@ -972,12 +1428,16 @@ class AbletonService {
 
   syncEqToTrackY(item) {
     if (!item?.eq?.bound) return;
-    item._eqLowCutScale = computeEqLowCutScale(item.eq.bands);
+    const baseY = ROLES[item.role]?.defaultY ?? 0;
+    item._eqLowCutScale = computeEqLowCutScale(item.eq.bands, { baseY });
     item.eqCuts = item.eq.bands
       .filter((b) => b.on && b.gainDb < -0.5 && b.type >= 2 && b.type <= 5)
       .map((b) => ({ freqHz: b.freqHz, gainDb: b.gainDb }));
 
-    const nextShift = computeEqYShift(item.eq.bands);
+    const nextShift = computeEqYShift(item.eq.bands, {
+      excludeBandIndex: item._airEqManaged ? 7 : -1,
+      baseY,
+    });
     const prevShift = item._lastEqYShift || 0;
 
     if (item.isDragging || performance.now() < (item._yTiltLockUntil || 0)) {
@@ -992,11 +1452,10 @@ class AbletonService {
     store.emit("track-changed", item);
   }
 
-  // Eje Y -> Tilt EQ tonal real en Ableton (Banda 6 Low-Shelf @ 220Hz + Banda 7 High-Shelf @ 3.5kHz)
   // Eje Y -> Tilt EQ tonal real en Ableton (EQ Eight/Pro-Q Bandas 6+7, o EQ Three Low+High)
   async applyYAxisTiltEq(item, { immediate = false } = {}) {
     if (!item || item.locked || !item.eq?.hasDevice) return false;
-    item._yTiltLockUntil = performance.now() + 450;
+    item._yTiltLockUntil = performance.now() + (immediate ? 850 : 500);
 
     if (!item.eq.bound) {
       const ok = await this.ensureEqBound(item);
@@ -1083,80 +1542,168 @@ class AbletonService {
   }
 
   async scanReturnAReverb() {
+    return await this.scanReturnReverbs();
+  }
+
+  async scanReturnReverbs() {
     try {
       const returns = await this.ableton.song.get("return_tracks");
-      const retA = returns && returns.length > 0 ? returns[0] : null;
-      const bound = await bindReturnAReverb(retA);
+      const list = Array.isArray(returns) ? returns : [];
+      const scanned = [];
 
-      if (!bound) {
-        store.reverbInfo = {
-          connected: false,
-          deviceName: retA ? "Sin Reverb en Return A" : "Sin Return A",
-          adapterName: null,
-          decay: 0.45,
-          predelay: 0.2,
-          decayParam: null,
-          predelayParam: null,
+      for (let idx = 0; idx < list.length; idx++) {
+        const retTrack = list[idx];
+        const letter = String.fromCharCode(65 + idx);
+        const retName = (retTrack.raw?.name || "").trim() || `Return ${letter}`;
+        const bound = await bindReturnReverb(retTrack);
+
+        if (!bound) {
+          scanned.push({
+            index: idx,
+            letter,
+            name: retName,
+            connected: false,
+            deviceName: `Sin Reverb en ${letter}`,
+            adapterName: null,
+            decay: 0.45,
+            predelay: 0.2,
+            decayParam: null,
+            predelayParam: null,
+          });
+          continue;
+        }
+
+        const [rawDecay, rawPre] = await Promise.all([
+          bound.decayParam ? bound.decayParam.get("value") : 0.45,
+          bound.predelayParam ? bound.predelayParam.get("value") : 0.2,
+        ]);
+
+        const entry = {
+          index: idx,
+          letter,
+          name: retName,
+          connected: true,
+          deviceName: bound.deviceName,
+          adapterName: bound.adapterName,
+          decay: bound.decayParam ? paramToNorm(bound.decayParam, rawDecay) : 0.45,
+          predelay: bound.predelayParam ? paramToNorm(bound.predelayParam, rawPre) : 0.2,
+          decayParam: bound.decayParam,
+          predelayParam: bound.predelayParam,
         };
-        store.emit("reverb-changed");
-        return;
+        scanned.push(entry);
+
+        if (bound.decayParam) {
+          const uD = await bound.decayParam.addListener("value", (v) => {
+            if (this._batchQuiet) return;
+            entry.decay = paramToNorm(bound.decayParam, v);
+            if (store.selectedReverbIndex === idx) {
+              store.reverbInfo.decay = entry.decay;
+              store.emit("reverb-changed");
+            }
+          });
+          this.unsubs.push(uD);
+        }
+        if (bound.predelayParam) {
+          const uP = await bound.predelayParam.addListener("value", (v) => {
+            if (this._batchQuiet) return;
+            entry.predelay = paramToNorm(bound.predelayParam, v);
+            if (store.selectedReverbIndex === idx) {
+              store.reverbInfo.predelay = entry.predelay;
+              store.emit("reverb-changed");
+            }
+          });
+          this.unsubs.push(uP);
+        }
       }
 
-      const [rawDecay, rawPre] = await Promise.all([
-        bound.decayParam ? bound.decayParam.get("value") : 0.45,
-        bound.predelayParam ? bound.predelayParam.get("value") : 0.2,
-      ]);
-
-      store.reverbInfo = {
-        connected: true,
-        deviceName: bound.deviceName,
-        adapterName: bound.adapterName,
-        decay: bound.decayParam ? paramToNorm(bound.decayParam, rawDecay) : 0.45,
-        predelay: bound.predelayParam ? paramToNorm(bound.predelayParam, rawPre) : 0.2,
-        decayParam: bound.decayParam,
-        predelayParam: bound.predelayParam,
-      };
-
-      this.reverbSetDecayLive = bound.decayParam
-        ? createThrottledSetter((n) => bound.decayParam.set("value", normToParam(bound.decayParam, n)))
-        : null;
-      this.reverbSetPredelayLive = bound.predelayParam
-        ? createThrottledSetter((n) => bound.predelayParam.set("value", normToParam(bound.predelayParam, n)))
-        : null;
-
-      if (bound.decayParam) {
-        const uD = await bound.decayParam.addListener("value", (v) => {
-          if (this._batchQuiet) return;
-          store.reverbInfo.decay = paramToNorm(bound.decayParam, v);
-          store.emit("reverb-changed");
-        });
-        this.unsubs.push(uD);
+      store.reverbReturns = scanned;
+      let targetIdx = store.selectedReverbIndex || 0;
+      if (!scanned[targetIdx] || (!scanned[targetIdx].connected && scanned.some((r) => r.connected))) {
+        const firstConn = scanned.findIndex((r) => r.connected);
+        targetIdx = firstConn >= 0 ? firstConn : 0;
       }
-      if (bound.predelayParam) {
-        const uP = await bound.predelayParam.addListener("value", (v) => {
-          if (this._batchQuiet) return;
-          store.reverbInfo.predelay = paramToNorm(bound.predelayParam, v);
-          store.emit("reverb-changed");
-        });
-        this.unsubs.push(uP);
-      }
-      store.emit("reverb-changed");
+      this.selectReverbReturn(targetIdx);
     } catch (err) {
-      console.warn("No se pudo leer Return A:", err);
+      console.warn("No se pudieron leer Return Tracks:", err);
     }
   }
 
+  selectReverbReturn(idx = 0) {
+    const list = store.reverbReturns || [];
+    const entry = list[idx] || list[0];
+    if (!entry) {
+      store.selectedReverbIndex = 0;
+      store.reverbInfo = {
+        connected: false,
+        returnIndex: 0,
+        returnLetter: "A",
+        returnName: "Return A",
+        deviceName: "Sin Returns",
+        adapterName: null,
+        decay: 0.45,
+        predelay: 0.2,
+        decayParam: null,
+        predelayParam: null,
+      };
+      this.reverbSetDecayLive = null;
+      this.reverbSetPredelayLive = null;
+      store.emit("reverb-changed");
+      return;
+    }
+
+    store.selectedReverbIndex = entry.index;
+    store.reverbInfo = {
+      connected: entry.connected,
+      returnIndex: entry.index,
+      returnLetter: entry.letter,
+      returnName: entry.name,
+      deviceName: entry.deviceName,
+      adapterName: entry.adapterName,
+      decay: entry.decay,
+      predelay: entry.predelay,
+      decayParam: entry.decayParam,
+      predelayParam: entry.predelayParam,
+    };
+
+    if (this.mode === "demo") {
+      this.reverbSetDecayLive = (n) => { entry.decay = n; };
+      this.reverbSetPredelayLive = (n) => { entry.predelay = n; };
+    } else {
+      this.reverbSetDecayLive = entry.decayParam
+        ? createThrottledSetter((n) => {
+            entry.decay = n;
+            entry.decayParam.set("value", normToParam(entry.decayParam, n));
+          })
+        : null;
+      this.reverbSetPredelayLive = entry.predelayParam
+        ? createThrottledSetter((n) => {
+            entry.predelay = n;
+            entry.predelayParam.set("value", normToParam(entry.predelayParam, n));
+          })
+        : null;
+    }
+
+    store.emit("reverb-changed");
+  }
+
   setReverbDecay(norm01, immediate = false) {
-    store.reverbInfo.decay = clamp(norm01, 0, 1);
-    if (this.reverbSetDecayLive) this.reverbSetDecayLive(store.reverbInfo.decay, immediate);
+    const val = clamp(norm01, 0, 1);
+    store.reverbInfo.decay = val;
+    const cur = store.reverbReturns?.[store.selectedReverbIndex];
+    if (cur) cur.decay = val;
+    if (this.reverbSetDecayLive) this.reverbSetDecayLive(val, immediate);
     store.emit("reverb-changed");
   }
 
   setReverbPredelay(norm01, immediate = false) {
-    store.reverbInfo.predelay = clamp(norm01, 0, 1);
-    if (this.reverbSetPredelayLive) this.reverbSetPredelayLive(store.reverbInfo.predelay, immediate);
+    const val = clamp(norm01, 0, 1);
+    store.reverbInfo.predelay = val;
+    const cur = store.reverbReturns?.[store.selectedReverbIndex];
+    if (cur) cur.predelay = val;
+    if (this.reverbSetPredelayLive) this.reverbSetPredelayLive(val, immediate);
     store.emit("reverb-changed");
   }
+
 
   async togglePlay(continueMode = false) {
     if (this.mode === "demo") {
@@ -1356,6 +1903,7 @@ class AbletonService {
           item.sizeScale = s.sizeScale ?? item.sizeScale ?? 1.0;
           item.hidden = s.hidden ?? item.hidden;
           item.locked = s.locked ?? item.locked;
+          item.isReference = s.isReference ?? item.isReference;
           item.vGroupId = s.vGroupId ?? null;
           if (nameChanged) item.name = s.name;
           if (colorChanged) {
@@ -1412,9 +1960,12 @@ class AbletonService {
               }
 
               if (eqJobs.length > 0) await Promise.all(eqJobs);
-
-              item._lastEqYShift = computeEqYShift(item.eq.bands);
-              item._eqLowCutScale = computeEqLowCutScale(item.eq.bands);
+              const baseY = ROLES[item.role]?.defaultY ?? 0;
+              item._lastEqYShift = computeEqYShift(item.eq.bands, {
+                excludeBandIndex: item._airEqManaged ? 7 : -1,
+                baseY,
+              });
+              item._eqLowCutScale = computeEqLowCutScale(item.eq.bands, { baseY });
               item.eqCuts = item.eq.bands
                 .filter((b) => b.on && b.gainDb < -0.5 && b.type >= 2 && b.type <= 5)
                 .map((b) => ({ freqHz: b.freqHz, gainDb: b.gainDb }));
@@ -1481,7 +2032,9 @@ class AbletonService {
 
       store.pushHistory(store.captureSnapshot());
 
-      const targets = store.tracks.filter((item) => !item.locked && !item.isGroup && preset.roles?.[item.role]);
+     const targets = store.tracks.filter(
+        (item) => !item.locked && !item.isGroup && !item.isReference && preset.roles?.[item.role]
+      );
       const relInfo = relativeVolume
         ? computePresetRelativeOffsetDb(preset, targets)
         : { offsetDb: 0 };
@@ -1632,13 +2185,51 @@ class AbletonService {
     }
   }
 
-  async importCueLocators() {
+  async _toggleLiveCueAtBeat(beat) {
+    if (!this.ableton || this.mode === "demo") return false;
+    const song = this.ableton.song;
+    const prevTime = Number(await song.get("current_song_time").catch(() => 0)) || 0;
+    try {
+      await song.set("current_song_time", Math.max(0, beat));
+      if (typeof song.setOrDeleteCue === "function") await song.setOrDeleteCue();
+      else if (typeof song.sendCommand === "function") await song.sendCommand("set_or_delete_cue");
+      return true;
+    } catch (err) {
+      console.warn("setOrDeleteCue no disponible:", err);
+      return false;
+    } finally {
+      if (!store.isPlaying) {
+        await song.set("current_song_time", prevTime).catch(() => {});
+      }
+    }
+  }
+
+  async jumpToBeat(beat) {
+    const targetBeat = Math.max(0, Number(beat) || 0);
     if (this.mode === "demo") {
-      return demoService.importCueLocators();
+      demoService.jumpToBeat(targetBeat);
+      return;
     }
     try {
+      await this.ableton?.song?.set("current_song_time", targetBeat);
+    } catch {}
+  }
+
+  async setSyncLocators(enabled) {
+    store.syncLocators = Boolean(enabled);
+    store.emit("scenes-changed");
+    if (store.syncLocators && this.mode !== "demo") {
+      await this.refreshLocatorsFromLive();
+    }
+  }
+
+  async refreshLocatorsFromLive() {
+    if (this.mode === "demo" || !this.ableton) return 0;
+    this._cueSyncBusy = true;
+    try {
       const cues = await this.ableton.song.get("cue_points");
-      if (!Array.isArray(cues) || cues.length === 0) return 0;
+      if (!Array.isArray(cues)) return 0;
+      const prevScenes = [...(store.scenes || [])];
       const bankOrder = ["A", "B", "C", "D"];
       const sorted = [...cues].sort((a, b) => (a.raw?.time ?? 0) - (b.raw?.time ?? 0));
 
@@ -1646,20 +2237,93 @@ class AbletonService {
       sorted.forEach((c, idx) => {
         const beat = Number(c.raw?.time) || 0;
         const name = (c.raw?.name || "").trim() || `Sección ${idx + 1}`;
-        store.addSceneRule(beat, bankOrder[idx % bankOrder.length], name);
+        const existing = prevScenes.find((s) => Math.abs((s.beat ?? 0) - beat) < 0.35);
+        const bank = existing?.bank || bankOrder[idx % bankOrder.length];
+        store.addSceneRule(beat, bank, name);
       });
       return sorted.length;
     } catch (err) {
-      console.warn("No se pudieron leer Locators:", err);
+      console.warn("No se pudieron sincronizar Locators:", err);
       return 0;
+    } finally {
+      this._cueSyncBusy = false;
     }
   }
 
+  async syncSceneAddToLive(rule) {
+    if (!store.syncLocators || this.mode === "demo" || !this.ableton || !rule) return;
+    this._cueSyncBusy = true;
+    try {
+      const cues = await this.ableton.song.get("cue_points").catch(() => []);
+      const existing = (cues || []).find((c) => Math.abs((c.raw?.time ?? -999) - rule.beat) < 0.3);
+      if (!existing) {
+        const ok = await this._toggleLiveCueAtBeat(rule.beat);
+        if (!ok) return;
+        const updatedCues = await this.ableton.song.get("cue_points").catch(() => []);
+        const created = (updatedCues || []).find((c) => Math.abs((c.raw?.time ?? -999) - rule.beat) < 0.5);
+        if (created && rule.label) await created.set("name", rule.label).catch(() => {});
+      } else if (rule.label) {
+        await existing.set("name", rule.label).catch(() => {});
+      }
+    } finally {
+      this._cueSyncBusy = false;
+    }
+  }
+
+  async syncSceneRenameToLive(rule) {
+    if (!store.syncLocators || this.mode === "demo" || !this.ableton || !rule) return;
+    this._cueSyncBusy = true;
+    try {
+      const cues = await this.ableton.song.get("cue_points").catch(() => []);
+      const hit = (cues || []).find((c) => Math.abs((c.raw?.time ?? -999) - rule.beat) < 0.5);
+      if (hit) await hit.set("name", rule.label).catch(() => {});
+    } finally {
+      this._cueSyncBusy = false;
+    }
+  }
+
+  async syncSceneMoveToLive(oldBeat, rule) {
+    if (!store.syncLocators || this.mode === "demo" || !this.ableton || !rule) return;
+    if (store.isPlaying) return;
+    this._cueSyncBusy = true;
+    try {
+      const cues = await this.ableton.song.get("cue_points").catch(() => []);
+      const oldCue = (cues || []).find((c) => Math.abs((c.raw?.time ?? -999) - oldBeat) < 0.5);
+      if (oldCue) await this._toggleLiveCueAtBeat(Number(oldCue.raw?.time ?? oldBeat));
+      await this.syncSceneAddToLive(rule);
+    } finally {
+      this._cueSyncBusy = false;
+    }
+  }
+
+  async syncSceneDeleteFromLive(rule) {
+    if (!store.syncLocators || this.mode === "demo" || !this.ableton || !rule) return;
+    if (store.isPlaying) return;
+    this._cueSyncBusy = true;
+    try {
+      const cues = await this.ableton.song.get("cue_points").catch(() => []);
+      const hit = (cues || []).find((c) => Math.abs((c.raw?.time ?? -999) - rule.beat) < 0.5);
+      if (hit) await this._toggleLiveCueAtBeat(Number(hit.raw?.time ?? rule.beat));
+    } finally {
+      this._cueSyncBusy = false;
+    }
+  }
+
+  async importCueLocators() {
+    if (this.mode === "demo") {
+      return demoService.importCueLocators();
+    }
+    return await this.refreshLocatorsFromLive();
+  }
+
+  // Modo True Depth: ajusta aire en High-Shelf (Banda 8) según profundidad Z real (Vol + Reverb/DRR)
   // Modo True Depth: ajusta aire en High-Shelf (Banda 8) según profundidad Z real (Vol + Reverb/DRR)
   async applyTrueDepthAir(item) {
     if (!item || item.locked || !item.eq?.hasDevice) return;
     const ok = await this.ensureEqBound(item);
     if (!ok) return;
+
+    if (item._ableton.eqAdapter?.id === "ableton_eq_three") return;
 
     const b8 = item.eq.bands[7];
     if (!b8 || (b8.on && b8.type !== EQ_FILTER_TYPES.HIGH_SHELF)) return;
@@ -1668,6 +2332,7 @@ class AbletonService {
     const zNorm01 = clamp((depthZ + HALF_D) / (HALF_D * 2), 0, 1);
     const airDb = Math.round((-3.0 + zNorm01 * 5.0) * 10) / 10; // -3.0 dB fondo -> +2.0 dB frente
 
+    item._airEqManaged = true;
     await this.setEqBand(
       item,
       7,

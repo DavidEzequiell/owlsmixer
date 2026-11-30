@@ -114,7 +114,7 @@ class DemoService {
     store.virtualGroups = [];
     store.scenes = [];
     store.currentSongBeat = 0;
-
+    
     const demoTracks = DEMO_TRACKS_BLUEPRINT.map((bp, idx) => {
       const bands = createDefaultEqBands(8);
       if (Array.isArray(bp.eqInit)) {
@@ -149,8 +149,12 @@ class DemoService {
         y: bp.y,
         mute: false,
         solo: false,
+        hasAudioOutput: true,
+        hasSessionClip: true,
+        isEmpty: false,
         hidden: false,
         locked: false,
+        isReference: false,
         meter: 0,
         smoothMeter: 0,
         peakEnv: 0,
@@ -181,6 +185,7 @@ class DemoService {
           duckSteps: 0,
         },
         _ableton: null,
+        
       };
 
       item._ableton = {
@@ -202,14 +207,44 @@ class DemoService {
     });
 
     store.tracks = demoTracks;
+    store.reverbReturns = [
+      {
+        index: 0,
+        letter: "A",
+        name: "Room Reverb",
+        connected: true,
+        deviceName: "Reverb (Demo)",
+        adapterName: "Ableton Reverb · Demo",
+        decay: 0.42,
+        predelay: 0.18,
+        decayParam: createMockParam({ min: 0, max: 1 }),
+        predelayParam: createMockParam({ min: 0, max: 1 }),
+      },
+      {
+        index: 1,
+        letter: "B",
+        name: "Hall (Pro-R 2)",
+        connected: true,
+        deviceName: "FabFilter Pro-R 2 (Demo)",
+        adapterName: "FabFilter Pro-R 2 · Demo",
+        decay: 0.72,
+        predelay: 0.34,
+        decayParam: createMockParam({ min: 0, max: 1 }),
+        predelayParam: createMockParam({ min: 0, max: 1 }),
+      },
+    ];
+    store.selectedReverbIndex = 0;
     store.reverbInfo = {
       connected: true,
+      returnIndex: 0,
+      returnLetter: "A",
+      returnName: "Room Reverb",
       deviceName: "Reverb (Demo)",
-      adapterName: "Reverb · Sandbox",
-      decay: 0.48,
-      predelay: 0.24,
-      decayParam: createMockParam({ min: 0, max: 1 }),
-      predelayParam: createMockParam({ min: 0, max: 1 }),
+      adapterName: "Ableton Reverb · Demo",
+      decay: 0.42,
+      predelay: 0.18,
+      decayParam: store.reverbReturns[0].decayParam,
+      predelayParam: store.reverbReturns[0].predelayParam,
     };
     store.masterStats = {
       connected: true,
@@ -225,6 +260,133 @@ class DemoService {
       store.saveBank("A");
     }
     store.emit("banks-changed");
+  }
+
+  createSessionFromTemplate(template) {
+    if (!template || !Array.isArray(template.tracks) || template.tracks.length === 0) return false;
+
+    store.resetSessionState();
+    store._restoredSessionKey = null;
+    store.currentSongBeat = 0;
+
+    const vGroupByName = new Map();
+    const patternByRole = (role) => {
+      if (role === "kick") return "kick";
+      if (role === "snare") return "snare";
+      if (role === "hihat") return "hihat";
+      if (role === "overhead") return "oh";
+      if (role === "bass" || role === "sub_808") return "bass";
+      if (role === "lead_gtr") return "lead";
+      if (role === "lead_vox") return "vox";
+      if (["synth_pad", "backing_vox", "piano_keys"].includes(role)) return "pad";
+      return "gtr";
+    };
+
+    const nextTracks = template.tracks.map((tp, idx) => {
+      const role = ROLES[tp.role] ? tp.role : "other";
+      const roleCfg = ROLES[role];
+      let vGroupId = null;
+      if (tp.vGroupName) {
+        const key = tp.vGroupName.trim().toLowerCase();
+        if (!vGroupByName.has(key)) {
+          vGroupByName.set(key, store.createVirtualGroup(tp.vGroupName.trim()).id);
+        }
+        vGroupId = vGroupByName.get(key);
+      }
+
+      const bands = createDefaultEqBands(8);
+      const eqBinding = createDemoEqBinding(bands);
+      const id = `tpl_${idx}_${Date.now().toString(36)}`;
+      const item = {
+        id,
+        index: idx,
+        name: tp.name || `Track ${idx + 1}`,
+        colorHex: tp.colorHex || "#3b82f6",
+        isGroup: false,
+        isGrouped: false,
+        groupId: null,
+        vGroupId,
+        role,
+        shape: tp.shape || roleCfg.shape || "sphere",
+        sizeScale: 1.0,
+        pan: clamp(tp.pan ?? 0, -1, 1),
+        vol: clamp(tp.vol ?? 0.85, 0, 1),
+        sendA: clamp(tp.sendA ?? 0, 0, 1),
+        y: typeof tp.y === "number" ? tp.y : roleCfg.defaultY,
+        mute: false,
+        solo: false,
+        hasAudioOutput: true,
+        hasSessionClip: true,
+        isEmpty: false,
+        hidden: false,
+        locked: false,
+        isReference: false,
+        meter: 0,
+        smoothMeter: 0,
+        peakEnv: 0,
+        rmsEnv: 0,
+        crestScale: 1.0,
+        _eqLowCutScale: computeEqLowCutScale(bands, { baseY: roleCfg.defaultY ?? 0 }),
+        _lastEqYShift: computeEqYShift(bands, { baseY: roleCfg.defaultY ?? 0 }),
+        _airEqManaged: false,
+        _demoPattern: patternByRole(role),
+        _lastCarve: null,
+        eqCuts: [],
+        isDragging: false,
+        eq: {
+          hasDevice: true,
+          bound: true,
+          loading: false,
+          deviceName: "EQ Eight (Demo)",
+          adapterName: "EQ Eight · Demo",
+          bands,
+        },
+        dynamics: {
+          hasDevice: false,
+          deviceName: null,
+          adapterName: null,
+          hasSidechain: false,
+          canDuck: false,
+          duckSteps: 0,
+        },
+        _ableton: null,
+      };
+
+      item._ableton = {
+        track: { raw: { id, name: item.name, has_audio_output: true }, set: async () => {}, get: async () => null },
+        volParam: createMockParam({ min: 0, max: 1 }),
+        panParam: createMockParam({ min: -1, max: 1 }),
+        sendAParam: createMockParam({ min: 0, max: 1 }),
+        eqDevice: { raw: { name: "EQ Eight (Demo)" } },
+        eqAdapter: eqBinding.adapter,
+        eqBinding,
+        eqBandSetters: bands.map(() => ({ setFreq: () => {}, setGain: () => {}, setQ: () => {} })),
+        eqUnsubs: [],
+        setPanLive: (v) => { item.pan = clamp(v, -1, 1); },
+        setVolLive: (v) => { item.vol = clamp(v, 0, 1); },
+        setSendALive: (v) => { item.sendA = clamp(v, 0, 1); },
+      };
+      return item;
+    });
+
+    store.tracks = nextTracks;
+    if (template.lufsTarget) {
+      store.updateSettings({ lufsTarget: template.lufsTarget });
+    }
+    if (template.reverb && store.reverbReturns?.[0]) {
+      store.reverbReturns[0].decay = clamp(template.reverb.decay ?? 0.45, 0, 1);
+      store.reverbReturns[0].predelay = clamp(template.reverb.predelay ?? 0.2, 0, 1);
+      store.reverbInfo.decay = store.reverbReturns[0].decay;
+      store.reverbInfo.predelay = store.reverbReturns[0].predelay;
+    }
+
+    this.masterTracker.reset();
+    store.emit("reverb-changed");
+    store.emit("tracks-loaded");
+    store.emit("groups");
+    if (store.tracks.length > 0) store.saveBank("A");
+    store.emit("banks-changed");
+    return true;
   }
 
   setPlaying(flag) {
@@ -245,7 +407,10 @@ class DemoService {
   togglePlay() {
     this.setPlaying(!store.isPlaying);
   }
-
+  jumpToBeat(beat) {
+    store.currentSongBeat = Math.max(0, Number(beat) || 0);
+    store.emit("song-time", store.currentSongBeat);
+  }
   importCueLocators() {
     store.scenes = [];
     const sections = [
@@ -372,6 +537,7 @@ class DemoService {
       }
     }, 50);
   }
+  
 }
 
 export const demoService = new DemoService();
