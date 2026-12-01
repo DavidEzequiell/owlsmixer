@@ -4,6 +4,7 @@ import { loadRoleIconImage } from "../data/roleIcons.js";
 import { store, HALF_H, clamp, panToX, volToZ, sendToZ } from "../store.js";
 import {
   HALF_W, HALF_D, computePsychoRadius, computeTrueDepthZ, abletonMeterToDb,
+  computeMeasuredDeformation,
 } from "../engine/psychoacoustics.js";
 
 const ORB_GEO_SPECS = {
@@ -13,7 +14,7 @@ const ORB_GEO_SPECS = {
 };
 
 // Umbral en dBFS para considerar que una pista tiene señal musical real (filtra noise floor de amplis ~-45 dBFS)
-const SILENCE_GATE_DB = -38;
+const SILENCE_GATE_DB = -44;
 
 const sharedGeoPools = new Map();
 let sharedReverbBoxGeo = null;
@@ -510,7 +511,7 @@ export class TrackOrb {
     // Auto-ocultar / desvanecer pistas sin clip activo ni señal musical durante Play (nunca aplica a fantasmas ni REF)
     if (settings.autoFadeSilent && isPlaying && !this.isGhost && !item.isReference && !item.isVirtualMacro) {
       if (!this._wasPlaying) {
-        this._lastAudibleAt = now - 1150;
+        this._lastAudibleAt = now - 1600;
       }
 
       const hasArrClips = Array.isArray(item.clipRanges) && item.clipRanges.length > 0;
@@ -524,24 +525,21 @@ export class TrackOrb {
         inTimelineClip = item.clipRanges.some((r) => beat >= r.start - 0.15 && beat <= r.end + 1.0);
       }
 
-      if (isSelected || item.isDragging) {
+      const meterDb = abletonMeterToDb(Math.max(item.meter || 0, item.smoothMeter || 0));
+      const hasAudio = Number.isFinite(meterDb) && meterDb > SILENCE_GATE_DB;
+      const hasStrongAudio = Number.isFinite(meterDb) && meterDb > -34;
+
+      if (isSelected || item.isDragging || (inTimelineClip && hasAudio) || hasStrongAudio) {
         this._lastAudibleAt = now;
-        this._silenceVis = Math.min(1, this._silenceVis + (1 - this._silenceVis) * 0.40 + 0.06);
+        this._silenceVis = Math.min(1, this._silenceVis + (1 - this._silenceVis) * 0.45 + 0.08);
       } else if (!inTimelineClip) {
-        this._silenceVis = Math.max(0, this._silenceVis - 0.09);
+        this._silenceVis = Math.max(0, this._silenceVis - 0.10);
       } else {
-        const meterDb = abletonMeterToDb(Math.max(item.meter || 0, item.smoothMeter || 0));
-        const hasAudio = Number.isFinite(meterDb) && meterDb > SILENCE_GATE_DB;
-        if (hasAudio) {
-          this._lastAudibleAt = now;
-          this._silenceVis = Math.min(1, this._silenceVis + (1 - this._silenceVis) * 0.40 + 0.06);
+        const silentMs = now - this._lastAudibleAt;
+        if (silentMs <= 1800) {
+          this._silenceVis = Math.min(1, this._silenceVis + 0.08);
         } else {
-          const silentMs = now - this._lastAudibleAt;
-          if (silentMs <= 1400) {
-            this._silenceVis = Math.min(1, this._silenceVis + 0.08);
-          } else {
-            this._silenceVis = clamp(1 - (silentMs - 1400) / 700, 0, 1);
-          }
+          this._silenceVis = clamp(1 - (silentMs - 1800) / 650, 0, 1);
         }
       }
     } else {
@@ -570,13 +568,15 @@ export class TrackOrb {
     const pulse = this.isGhost ? 1 : 1 + (isSilent ? 0 : (item.smoothMeter || 0) * 0.22);
     const fadeScale = 0.78 + 0.22 * silenceFade;
 
-    let rx = baseR * pulse * fadeScale;
-    let ry = baseR * pulse * fadeScale;
-    let rz = baseR * pulse * fadeScale;
+    const measuredDef = computeMeasuredDeformation(item);
+    let rx = Math.min(2.6, baseR * measuredDef.scaleX * pulse) * fadeScale;
+    let ry = Math.min(2.15, baseR * measuredDef.scaleY * pulse) * fadeScale;
+    let rz = Math.min(2.0, baseR * measuredDef.scaleZ * pulse) * fadeScale;
     if (item.shape === "oblong") {
-      rx = Math.min(2.6, baseR * 1.75 * pulse) * fadeScale;
-      ry = baseR * 0.56 * pulse * fadeScale;
+      rx = Math.min(2.6, baseR * Math.max(1.75, measuredDef.scaleX * 1.15) * pulse) * fadeScale;
+      ry = baseR * Math.min(0.68, measuredDef.scaleY * 0.62) * pulse * fadeScale;
       rz = baseR * 0.68 * pulse * fadeScale;
+    
     }
 
     const padX = Math.min(rx, HALF_W * 0.65);

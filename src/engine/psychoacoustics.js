@@ -230,6 +230,20 @@ export function freqMaskingFootprint(hz) {
   return 1.58 - Math.pow(normF, 0.72) * 1.18; // ~1.58 (30Hz) .. ~0.40 (16kHz)
 }
 
+// Deformación 3D real basada en la huella medida de audio (ancho Mid/Side + dispersión en octavas)
+export function computeMeasuredDeformation(item) {
+  const mp = item?.measuredProfile;
+  if (!mp || !Number.isFinite(mp.centroidHz)) {
+    return { hasMeasured: false, scaleX: 1, scaleY: 1, scaleZ: 1 };
+  }
+  const wEff = clamp((mp.stereoWidth ?? 0) - 0.10, 0, 1.15);
+  const scaleX = clamp(1.0 + wEff * 0.88, 1.0, 1.98);
+  const spread = clamp(mp.spreadOctaves ?? 1.25, 0.25, 3.8);
+  const scaleY = clamp(0.65 + (spread / 1.35) * 0.35, 0.68, 1.62);
+  const scaleZ = clamp(1.0 - wEff * 0.12, 0.82, 1.0);
+  return { hasMeasured: true, scaleX, scaleY, scaleZ };
+}
+
 export function computePsychoRadius(item, { freqSizing = true, roleSizeFactor = 1.0, autoSize = true, lowCutScale = 1.0 } = {}) {
   const hz = yToFreq(item.y);
   const db = abletonVolToDb(item.vol);
@@ -251,7 +265,15 @@ export function computePsychoRadius(item, { freqSizing = true, roleSizeFactor = 
   carveCutDb += (item.dynamics?.duckSteps || 0) * (item.dynamics?.hasSidechain ? 2.0 : 1.0);
   const carveScale = clamp(1 - carveCutDb * 0.015, 0.80, 1.0);
 
-  const energyScale = autoSize ? (item.crestScale ?? 1.0) * clamp(lowCutScale, 0.60, 1.05) : 1.0;
+  // Si la pista tiene Crest Factor real medido, reemplaza la heurística de envolvente LOM
+  const mp = item.measuredProfile;
+  const measuredCrestScale =
+    mp && Number.isFinite(mp.crestDb)
+      ? clamp(1.0 + (11.0 - mp.crestDb) * 0.032, 0.72, 1.28)
+      : null;
+  const crestFactorScale = measuredCrestScale !== null ? measuredCrestScale : (item.crestScale ?? 1.0);
+
+  const energyScale = autoSize ? crestFactorScale * clamp(lowCutScale, 0.60, 1.05) : 1.0;
 
   return clamp(volFactor * physFootprint * manualScale * energyScale * carveScale, 0.18, 1.65);
 }
@@ -345,8 +367,12 @@ export function computeDirectionalMasking(masker, target, reverbDecay = 0.45) {
   const dBark = target.bark - masker.bark;
   const absBark = Math.abs(dBark);
 
-  const isWideSource = masker.item.shape === "oblong" || target.item.shape === "oblong";
-  const sourceBwBark = isWideSource ? 1.15 : 0.85;
+  const getBwBark = (it) => {
+    const sp = it?.measuredProfile?.spreadOctaves;
+    if (Number.isFinite(sp)) return clamp(0.55 + sp * 0.46, 0.65, 2.15);
+    return it?.shape === "oblong" ? 1.15 : 0.85;
+  };
+  const sourceBwBark = Math.max(getBwBark(masker.item), getBwBark(target.item));
   const effectiveBarkGap = Math.max(0, absBark - sourceBwBark);
 
   const maskerSpl = clamp(83 + masker.db, 38, 92);
@@ -361,7 +387,12 @@ export function computeDirectionalMasking(masker, target, reverbDecay = 0.45) {
   const panDiff = Math.abs((masker.item.pan ?? 0) - (target.item.pan ?? 0));
   const avgSend = ((masker.item.sendA || 0) + (target.item.sendA || 0)) * 0.5;
   const reverbBlur = clamp(avgSend * (0.65 + reverbDecay * 0.75), 0, 0.85);
-  const effectivePanSep = clamp(panDiff * 0.5, 0, 1) * (1 - reverbBlur * 0.65);
+  const stereoSpreadBlur = clamp(
+    (((masker.item.measuredProfile?.stereoWidth || 0) + (target.item.measuredProfile?.stereoWidth || 0)) * 0.5 - 0.25) * 0.45,
+    0,
+    0.45
+  );
+  const effectivePanSep = clamp(panDiff * 0.5, 0, 1) * (1 - reverbBlur * 0.65) * (1 - stereoSpreadBlur);
 
   const bmldFreqFactor = target.hz < 1500 ? 1.15 : 0.95;
   const bmldReleaseDb = effectivePanSep * 12.0 * bmldFreqFactor;
@@ -631,13 +662,22 @@ export function analyzeMixSpace(
     else if (entry.hz < 5000) bandEnergy.highMid += energy;
     else bandEnergy.high += energy;
 
-    if (entry.hz < 150 && Math.abs(t.pan ?? 0) > 0.22 && entry.db > -24) {
+    const mpBands = t.measuredProfile?.bands;
+    const measuredLowStereo =
+      Array.isArray(mpBands) &&
+      mpBands.slice(0, 2).some((b) => b.db > -48 && (b.width || 0) > 0.42);
+
+    if (
+      entry.db > -24 &&
+      ((entry.hz < 150 && Math.abs(t.pan ?? 0) > 0.22) || measuredLowStereo)
+    ) {
       lowEndStereoWarnings.push({
         id: t.id,
         name: t.name,
         hz: entry.hz,
         pan: t.pan ?? 0,
         db: entry.db,
+        fromMeasured: measuredLowStereo,
       });
     }
   }

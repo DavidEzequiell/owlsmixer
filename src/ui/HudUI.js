@@ -87,6 +87,14 @@ export class HudUI {
     this.hudMeterR = document.getElementById("hud-meter-r");
     this.hudMasterDb = document.getElementById("hud-master-db");
     this.hudMasterClip = document.getElementById("hud-master-clip");
+    this.hudLiveBadge = document.getElementById("hud-audio-live-badge");
+    if (!this.hudLiveBadge && this.btnMasterMeter) {
+      this.hudLiveBadge = document.createElement("span");
+      this.hudLiveBadge.id = "hud-audio-live-badge";
+      this.hudLiveBadge.className = "audio-live-badge hidden";
+      this.hudLiveBadge.textContent = "🎙 LIVE";
+      this.btnMasterMeter.prepend(this.hudLiveBadge);
+    }
 
     // Menú Capas + Freeze
     this.layersDropdown = document.getElementById("layers-dropdown");
@@ -367,6 +375,14 @@ export class HudUI {
 
     this._initBusySpinner();
     if (typeof store.on === "function") {
+      store.on("audio-real-state", () => this.updateMasterMeter());
+      this._lastHudAudioAt = 0;
+      store.on("audio-real-frame", () => {
+        const now = performance.now();
+        if (now - this._lastHudAudioAt < 66) return;
+        this._lastHudAudioAt = now;
+        this.updateMasterMeter();
+      });
       store.on("busy-state", (info) => this.setBusyState(info?.busy, info?.label));
       store.on("view-mode", () => this.syncViewModeUI());
       store.on("macro-changed", () => this.syncMacroBreadcrumbUI());
@@ -512,6 +528,52 @@ export class HudUI {
 
   updateMasterMeter() {
     if (!this.hudMeterL || !this.hudMeterR || !this.hudMasterDb) return;
+
+    const realConnected = store.isAudioRealConnected();
+    if (this.hudLiveBadge) {
+      this.hudLiveBadge.classList.toggle("hidden", !realConnected);
+      const isSilent = store.audioReal.status === "silent";
+      this.hudLiveBadge.classList.toggle("is-silent", isSilent);
+      this.hudLiveBadge.textContent = isSilent ? "🎙 SIL" : "🎙 LIVE";
+    }
+    this.btnMasterMeter?.classList.toggle("is-audio-live", realConnected);
+
+    if (realConnected) {
+      const rm = store.audioReal.metrics || {};
+      const pctL = dbToMeterPct(rm.peakLDb);
+      const pctR = dbToMeterPct(rm.peakRDb);
+
+      this.hudMeterL.style.width = `${pctL.toFixed(1)}%`;
+      this.hudMeterR.style.width = `${pctR.toFixed(1)}%`;
+
+      if (!Number.isFinite(rm.peakDb) || rm.peakDb <= -59) {
+        this.hudMasterDb.textContent = "-∞ dB";
+      } else {
+        this.hudMasterDb.textContent = `${rm.peakDb.toFixed(1)} dB`;
+      }
+
+      const isClip =
+        (Number.isFinite(rm.truePeakDb) && rm.truePeakDb >= -0.1) ||
+        (Number.isFinite(rm.peakDb) && rm.peakDb >= -0.1);
+      this.hudMasterClip?.classList.toggle("hidden", !isClip);
+
+      if (this.btnMasterMeter) {
+        const stLufs = Number.isFinite(rm.shortTermLufs) ? `${rm.shortTermLufs.toFixed(1)} LUFS` : "-- LUFS";
+        const momLufs = Number.isFinite(rm.momentaryLufs) ? `${rm.momentaryLufs.toFixed(1)} LUFS` : "--";
+        const crest = rm.crestDb > 0.1 ? `${rm.crestDb.toFixed(1)} dB` : "--";
+        const corr = Number.isFinite(rm.correlation)
+          ? `${rm.correlation >= 0 ? "+" : ""}${rm.correlation.toFixed(2)}`
+          : "--";
+        const widthPct = Math.round(Math.min(150, (rm.stereoWidth || 0) * 100));
+        this.btnMasterMeter.title =
+          `🎙 LIVE · ${store.audioReal.deviceLabel || "Audio Real"}\n` +
+          `Peak: ${this.hudMasterDb.textContent} · ST: ${stLufs} (Mom: ${momLufs})\n` +
+          `Crest: ${crest} · Corr: ${corr} · Ancho M/S: ${widthPct}%\n` +
+          `Clic para abrir Espacio & LUFS`;
+      }
+      return;
+    }
+
     const m = store.masterStats || {};
 
     if (!m.connected) {

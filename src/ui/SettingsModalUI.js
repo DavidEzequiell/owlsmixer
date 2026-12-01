@@ -4,6 +4,7 @@ import { COLOR_TEMPLATES, resolveColorTemplateMap } from "../data/colorTemplates
 import { store, APP_VERSION } from "../store.js";
 import { GRAPHICS_QUALITY_PRESETS } from "../scene/Stage3D.js";
 import { abletonService } from "../services/abletonService.js";
+import { audioAnalyzerService } from "../services/audioAnalyzerService.js";
 
 export class SettingsModalUI {
   constructor() {
@@ -152,6 +153,13 @@ export class SettingsModalUI {
     store.on("session-autosaved", () => { if (this.isOpen()) this.syncSessionControls(); });
     store.on("session-cleared", () => { if (this.isOpen()) this.syncSessionControls(); });
 
+    store.on("audio-real-state", () => this.syncAudioRealUI());
+    store.on("audio-real-devices", () => this.populateAudioDevices());
+    store.on("audio-real-frame", (metrics) => {
+      if (this.isOpen()) this.updateAudioRealMeter(metrics);
+    });
+
+    this.initAudioRealSection();
     this.initEasterEgg();
     this.syncFromStore();
   }
@@ -384,6 +392,8 @@ export class SettingsModalUI {
 
   open(tab = "prefs") {
     this.syncFromStore();
+    this.syncAudioRealUI();
+    audioAnalyzerService.listInputDevices().catch(() => {});
     this.setActiveTab(tab);
     this.backdrop.classList.remove("hidden");
   }
@@ -414,5 +424,255 @@ export class SettingsModalUI {
     if (this.selColorTemplate) this.selColorTemplate.value = s.colorTemplate || "art_of_mixing";
     this.renderColorTemplatePreview();
     this.syncSessionControls();
+  }
+  initAudioRealSection() {
+    const prefsPanel = this.tabPanels.prefs;
+    if (!prefsPanel || document.getElementById("opt-audio-real-section")) return;
+
+    const section = document.createElement("div");
+    section.id = "opt-audio-real-section";
+    section.style.cssText =
+      "margin-bottom:14px;padding:10px 12px;border-radius:8px;" +
+      "border:1px solid var(--border, rgba(148,163,184,0.24));" +
+      "background:rgba(15,23,42,0.28);display:flex;flex-direction:column;gap:8px;";
+
+    section.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <div style="font-size:12px;font-weight:700;letter-spacing:0.2px;">
+          Audio Real (Web Audio / Loopback)
+        </div>
+        <span id="opt-audio-status-badge" style="font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid rgba(148,163,184,0.3);color:#94a3b8;">
+          ● Desconectado
+        </span>
+      </div>
+
+      <div style="font-size:10.5px;opacity:0.78;line-height:1.35;">
+        Elegí el Loopback de tu interfaz, Stereo Mix o cable virtual donde entra el Master de Ableton (sin cancelación de eco, ruido ni AGC).
+      </div>
+
+      <div style="display:flex;align-items:center;gap:6px;">
+        <select id="opt-audio-device" style="flex:1;min-width:0;height:28px;font-size:11.5px;border-radius:5px;padding:0 6px;"></select>
+        <button type="button" id="btn-audio-refresh" class="icon-btn" title="Actualizar lista de entradas de audio">↻</button>
+        <button type="button" id="btn-audio-toggle" class="mini-btn" style="min-width:92px;font-weight:600;">Conectar</button>
+      </div>
+
+      <div id="opt-audio-meter-box" style="display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:6px;background:rgba(2,6,23,0.38);border:1px solid rgba(148,163,184,0.14);">
+        <div style="display:flex;align-items:center;gap:6px;font-size:10px;">
+          <span style="width:12px;opacity:0.75;font-weight:700;">L</span>
+          <div style="flex:1;height:7px;border-radius:4px;background:rgba(148,163,184,0.15);overflow:hidden;">
+            <div id="opt-audio-meter-l" style="width:0%;height:100%;background:linear-gradient(90deg,#22c55e 0%,#eab308 78%,#ef4444 96%);transition:width 45ms linear;"></div>
+          </div>
+          <span id="opt-audio-peak-l" style="width:46px;text-align:right;font-variant-numeric:tabular-nums;opacity:0.8;">-∞ dB</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;font-size:10px;">
+          <span style="width:12px;opacity:0.75;font-weight:700;">R</span>
+          <div style="flex:1;height:7px;border-radius:4px;background:rgba(148,163,184,0.15);overflow:hidden;">
+            <div id="opt-audio-meter-r" style="width:0%;height:100%;background:linear-gradient(90deg,#22c55e 0%,#eab308 78%,#ef4444 96%);transition:width 45ms linear;"></div>
+          </div>
+          <span id="opt-audio-peak-r" style="width:46px;text-align:right;font-variant-numeric:tabular-nums;opacity:0.8;">-∞ dB</span>
+        </div>
+        <div id="opt-audio-quick-readout" style="display:flex;justify-content:space-between;gap:8px;font-size:10px;opacity:0.78;padding-top:2px;font-variant-numeric:tabular-nums;">
+          <span>LUFS: --</span>
+          <span>Crest: --</span>
+          <span>Corr: --</span>
+          <span>Ancho M/S: --</span>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:2px;border-top:1px solid rgba(148,163,184,0.14);">
+        <input type="file" id="opt-audio-file-input" accept="audio/*" class="hidden" />
+        <button type="button" id="btn-audio-load-file" class="mini-btn" title="Analizar un WAV/MP3 local (útil para Modo Demo o prueba rápida)">
+          Probar audio local
+        </button>
+        <button type="button" id="btn-audio-file-play" class="mini-btn hidden">⏸ Pausa</button>
+        <label id="opt-audio-file-monitor-wrap" class="hidden" style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;cursor:pointer;">
+          <input type="checkbox" id="opt-audio-file-monitor" />
+          <span>Escuchar</span>
+        </label>
+        <span id="opt-audio-source-info" style="flex:1;min-width:110px;font-size:10px;opacity:0.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right;"></span>
+      </div>
+
+      <div id="opt-audio-error" class="hidden" style="font-size:10.5px;color:#f87171;"></div>
+    `;
+
+    prefsPanel.prepend(section);
+
+    this.audioStatusBadge = section.querySelector("#opt-audio-status-badge");
+    this.selAudioDevice = section.querySelector("#opt-audio-device");
+    this.btnAudioRefresh = section.querySelector("#btn-audio-refresh");
+    this.btnAudioToggle = section.querySelector("#btn-audio-toggle");
+    this.audioMeterL = section.querySelector("#opt-audio-meter-l");
+    this.audioMeterR = section.querySelector("#opt-audio-meter-r");
+    this.audioPeakL = section.querySelector("#opt-audio-peak-l");
+    this.audioPeakR = section.querySelector("#opt-audio-peak-r");
+    this.audioQuickReadout = section.querySelector("#opt-audio-quick-readout");
+    this.audioFileInput = section.querySelector("#opt-audio-file-input");
+    this.btnAudioLoadFile = section.querySelector("#btn-audio-load-file");
+    this.btnAudioFilePlay = section.querySelector("#btn-audio-file-play");
+    this.audioFileMonitorWrap = section.querySelector("#opt-audio-file-monitor-wrap");
+    this.chkAudioFileMonitor = section.querySelector("#opt-audio-file-monitor");
+    this.audioSourceInfo = section.querySelector("#opt-audio-source-info");
+    this.audioErrorEl = section.querySelector("#opt-audio-error");
+
+    this.btnAudioRefresh.addEventListener("click", async () => {
+      this.btnAudioRefresh.blur();
+      await audioAnalyzerService.listInputDevices();
+      this.populateAudioDevices();
+    });
+
+    this.selAudioDevice.addEventListener("change", async () => {
+      this.selAudioDevice.blur();
+      const id = this.selAudioDevice.value;
+      store.updateSettings({ audioInputDeviceId: id });
+      if (store.isAudioRealConnected() && store.audioReal.sourceType === "device") {
+        await audioAnalyzerService.connectInputDevice(id);
+      }
+    });
+
+    this.btnAudioToggle.addEventListener("click", async () => {
+      this.btnAudioToggle.blur();
+      if (store.isAudioRealConnected()) {
+        audioAnalyzerService.disconnect();
+        return;
+      }
+      this.btnAudioToggle.disabled = true;
+      try {
+        await audioAnalyzerService.connectInputDevice(this.selAudioDevice.value || "");
+      } finally {
+        this.btnAudioToggle.disabled = false;
+        this.syncAudioRealUI();
+      }
+    });
+
+    this.btnAudioLoadFile.addEventListener("click", () => {
+      this.btnAudioLoadFile.blur();
+      this.audioFileInput.value = "";
+      this.audioFileInput.click();
+    });
+
+    this.audioFileInput.addEventListener("change", async () => {
+      const file = this.audioFileInput.files?.[0];
+      if (!file) return;
+      await audioAnalyzerService.connectLocalFile(file);
+      this.syncAudioRealUI();
+    });
+
+    this.btnAudioFilePlay.addEventListener("click", async () => {
+      this.btnAudioFilePlay.blur();
+      await audioAnalyzerService.toggleFilePlayback();
+      this.syncAudioRealUI();
+    });
+
+    this.chkAudioFileMonitor.addEventListener("change", () => {
+      audioAnalyzerService.setFileMonitorMuted(!this.chkAudioFileMonitor.checked);
+    });
+
+    this.populateAudioDevices();
+    this.syncAudioRealUI();
+  }
+
+  populateAudioDevices() {
+    if (!this.selAudioDevice) return;
+    const devices = audioAnalyzerService.getCachedDevices();
+    const preferred = store.audioReal.deviceId || store.settings.audioInputDeviceId || "";
+
+    this.selAudioDevice.innerHTML = "";
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "Predeterminado del sistema";
+    this.selAudioDevice.appendChild(defOpt);
+
+    for (const d of devices) {
+      const opt = document.createElement("option");
+      opt.value = d.deviceId;
+      opt.textContent = d.label;
+      if (preferred && d.deviceId === preferred) opt.selected = true;
+      this.selAudioDevice.appendChild(opt);
+    }
+  }
+
+  syncAudioRealUI() {
+    if (!this.audioStatusBadge) return;
+    const st = store.audioReal;
+    const connected = store.isAudioRealConnected();
+    const isFile = connected && st.sourceType === "file";
+
+    const badgeMap = {
+      disconnected: { text: "● Desconectado", color: "#94a3b8", border: "rgba(148,163,184,0.3)" },
+      connecting:   { text: "● Conectando...", color: "#38bdf8", border: "rgba(56,189,248,0.45)" },
+      connected:    { text: "● Conectado", color: "#4ade80", border: "rgba(74,222,128,0.5)" },
+      silent:       { text: "● Silencio", color: "#fbbf24", border: "rgba(251,191,36,0.5)" },
+      error:        { text: "● Error", color: "#f87171", border: "rgba(248,113,113,0.5)" },
+    };
+    const b = badgeMap[st.status] || badgeMap.disconnected;
+    this.audioStatusBadge.textContent = b.text;
+    this.audioStatusBadge.style.color = b.color;
+    this.audioStatusBadge.style.borderColor = b.border;
+
+    this.btnAudioToggle.textContent = connected ? "Desconectar" : "Conectar";
+
+    this.btnAudioFilePlay.classList.toggle("hidden", !isFile);
+    this.audioFileMonitorWrap.classList.toggle("hidden", !isFile);
+    if (isFile) {
+      this.btnAudioFilePlay.textContent = st.filePlaying ? "⏸ Pausa" : "▶ Play";
+      this.chkAudioFileMonitor.checked = !store.settings.audioFileMonitorMute;
+    }
+
+    if (connected) {
+      const srKhz = st.sampleRate ? `${(st.sampleRate / 1000).toFixed(1)} kHz` : "";
+      this.audioSourceInfo.textContent = isFile
+        ? `${st.fileName} · ${srKhz}`
+        : `${st.deviceLabel || "Entrada activa"} · ${srKhz}`;
+    } else {
+      this.audioSourceInfo.textContent = "";
+      this.updateAudioRealMeter(null);
+    }
+
+    const hasErr = Boolean(st.errorMessage);
+    this.audioErrorEl.classList.toggle("hidden", !hasErr);
+    this.audioErrorEl.textContent = st.errorMessage || "";
+
+    this.populateAudioDevices();
+  }
+
+  updateAudioRealMeter(metrics) {
+    if (!this.audioMeterL || !this.audioMeterR) return;
+    const toPct = (db) => {
+      if (!Number.isFinite(db) || db <= -60) return 0;
+      return Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+    };
+    const fmtDb = (db) => (Number.isFinite(db) && db > -90 ? `${db.toFixed(1)} dB` : "-∞ dB");
+
+    if (!metrics || !store.isAudioRealConnected()) {
+      this.audioMeterL.style.width = "0%";
+      this.audioMeterR.style.width = "0%";
+      this.audioPeakL.textContent = "-∞ dB";
+      this.audioPeakR.textContent = "-∞ dB";
+      this.audioQuickReadout.innerHTML =
+        "<span>LUFS: --</span><span>Crest: --</span><span>Corr: --</span><span>Ancho M/S: --</span>";
+      return;
+    }
+
+    this.audioMeterL.style.width = `${toPct(metrics.peakLDb).toFixed(1)}%`;
+    this.audioMeterR.style.width = `${toPct(metrics.peakRDb).toFixed(1)}%`;
+    this.audioPeakL.textContent = fmtDb(metrics.peakLDb);
+    this.audioPeakR.textContent = fmtDb(metrics.peakRDb);
+
+    const lufsVal = Number.isFinite(metrics.shortTermLufs)
+      ? `${metrics.shortTermLufs.toFixed(1)}`
+      : Number.isFinite(metrics.momentaryLufs)
+        ? `${metrics.momentaryLufs.toFixed(1)}`
+        : "--";
+    const crestVal = metrics.crestDb > 0.1 ? `${metrics.crestDb.toFixed(1)} dB` : "--";
+    const corrVal = Number.isFinite(metrics.correlation)
+      ? `${metrics.correlation >= 0 ? "+" : ""}${metrics.correlation.toFixed(2)}`
+      : "--";
+    const widthVal = `${Math.round(Math.min(150, (metrics.stereoWidth || 0) * 100))}%`;
+
+    this.audioQuickReadout.innerHTML =
+      `<span>LUFS: ${lufsVal}</span>` +
+      `<span>Crest: ${crestVal}</span>` +
+      `<span>Corr: ${corrVal}</span>` +
+      `<span>Ancho M/S: ${widthVal}</span>`;
   }
 }

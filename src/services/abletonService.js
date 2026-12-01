@@ -1,8 +1,9 @@
 import { demoService } from "./demoService.js";
+import { audioAnalyzerService, GIBSON_BANDS } from "./audioAnalyzerService.js";
 
 import { ROLES, autoDetectRole } from "../data/roles.js";
 import { computePresetRelativeOffsetDb, resolvePresetTrackVol } from "../data/presets.js";
-import { store, clamp, HALF_H } from "../store.js";
+import { store, clamp, HALF_H, getTrackBaseY } from "../store.js";
 import { computeEqYShift, computeEqLowCutScale, pickCarveBandSlot } from "../data/eqBands.js";
 import {
   bindReturnReverb, findTrackEqDevice, findTrackDynamicsDevice, bindDynamicsDevice,
@@ -83,6 +84,8 @@ class AbletonService {
     this.lastMasterEmit = 0;
     this._bankBusy = false;
     this._batchQuiet = false;
+    this._scanBusy = false;
+    this._scanAbort = null;
   }
 
   isDemoMode() {
@@ -90,11 +93,13 @@ class AbletonService {
   }
 
   isBusy() {
-    return Boolean(this._bankBusy || this._batchQuiet);
+    return Boolean(this._bankBusy || this._batchQuiet || this._scanBusy);
   }
 
   enterDemoMode() {
     this.clearListeners();
+    clearInterval(this._playSyncTimer);
+    this._playSyncTimer = null;
     store.resetSessionState();
     this.mode = "demo";
     demoService.start();
@@ -201,6 +206,20 @@ class AbletonService {
     } catch (err) {
       console.warn("Listener current_song_time omitido:", err);
     }
+    // Respaldo liviano para que Play/Pause nunca quede desincronizado si AbletonJS pierde un evento
+    clearInterval(this._playSyncTimer);
+    this._playSyncTimer = setInterval(async () => {
+      if (this.mode !== "ableton" || !this.ableton?.song || this._batchQuiet || this._bankBusy || this._scanBusy) {
+        return;
+      }
+      try {
+        const playing = Boolean(await this.ableton.song.get("is_playing"));
+        if (playing !== store.isPlaying) {
+          store.isPlaying = playing;
+          store.emit("playstate", store.isPlaying);
+        }
+      } catch {}
+    }, 1000);
   }
 
   clearListeners() {
@@ -396,6 +415,8 @@ class AbletonService {
         hidden: prev?.hidden || false,
         locked: prev?.locked || false,
         isReference: Boolean(prev?.isReference),
+        measuredProfile: prev?.measuredProfile ? { ...prev.measuredProfile } : null,
+        _lastScanStatus: prev?._lastScanStatus || null,
         meter: 0,
         smoothMeter: 0,
         peakEnv: 0,
@@ -1058,8 +1079,11 @@ class AbletonService {
           queueAttach(bp.qParam, (v) => { bandState.q = paramToNorm(bp.qParam, v); });
         }
 
-        // Suscribir listeners de las bandas en paralelo
-        await Promise.all(attachJobs);
+        // En carga silenciosa (import JSON / DRY / presets) no saturamos AbletonJS con cientos de listeners de EQ
+        if (!silent && attachJobs.length > 0) {
+          await Promise.all(attachJobs);
+          item.eq._listenersAttached = true;
+        }
 
         item.eq.bound = true;
         store.backfillBankEq(item);
@@ -1067,7 +1091,7 @@ class AbletonService {
           this.syncEqToTrackY(item);
           store.emit("eq-changed", item);
         } else {
-          const baseY = ROLES[item.role]?.defaultY ?? 0;
+          const baseY = getTrackBaseY(item);
           item._eqLowCutScale = computeEqLowCutScale(item.eq.bands, { baseY });
           item.eqCuts = item.eq.bands
             .filter((b) => b.on && b.gainDb < -0.5 && b.type >= 2 && b.type <= 5)
@@ -1428,7 +1452,7 @@ class AbletonService {
 
   syncEqToTrackY(item) {
     if (!item?.eq?.bound) return;
-    const baseY = ROLES[item.role]?.defaultY ?? 0;
+    const baseY = getTrackBaseY(item);
     item._eqLowCutScale = computeEqLowCutScale(item.eq.bands, { baseY });
     item.eqCuts = item.eq.bands
       .filter((b) => b.on && b.gainDb < -0.5 && b.type >= 2 && b.type <= 5)
@@ -1462,7 +1486,7 @@ class AbletonService {
       if (!ok) return false;
     }
 
-    const baseY = ROLES[item.role]?.defaultY ?? 0;
+    const baseY = getTrackBaseY(item);
     const deltaY = item.y - baseY;
     let tiltDb = Math.round(clamp(deltaY * 3.0, -7.5, 7.5) * 10) / 10;
     if (Math.abs(tiltDb) < 0.25) tiltDb = 0;
@@ -1710,14 +1734,20 @@ class AbletonService {
       demoService.togglePlay();
       return;
     }
+    if (!this.ableton?.song) return;
     try {
-      if (store.isPlaying) {
+      const livePlaying = Boolean(await this.ableton.song.get("is_playing").catch(() => store.isPlaying));
+      if (livePlaying) {
         await this.ableton.song.stopPlaying();
+        store.isPlaying = false;
       } else if (continueMode && typeof this.ableton.song.continuePlaying === "function") {
         await this.ableton.song.continuePlaying();
+        store.isPlaying = true;
       } else {
         await this.ableton.song.startPlaying();
+        store.isPlaying = true;
       }
+      store.emit("playstate", store.isPlaying);
     } catch (err) {
       console.error("Error en Play/Pause:", err);
     }
@@ -1905,6 +1935,9 @@ class AbletonService {
           item.locked = s.locked ?? item.locked;
           item.isReference = s.isReference ?? item.isReference;
           item.vGroupId = s.vGroupId ?? null;
+          if (s.measuredProfile !== undefined) {
+            item.measuredProfile = s.measuredProfile ? { ...s.measuredProfile } : null;
+          }
           if (nameChanged) item.name = s.name;
           if (colorChanged) {
             item._colorWriteUntil = lockUntil;
@@ -1960,7 +1993,7 @@ class AbletonService {
               }
 
               if (eqJobs.length > 0) await Promise.all(eqJobs);
-              const baseY = ROLES[item.role]?.defaultY ?? 0;
+              const baseY = getTrackBaseY(item);
               item._lastEqYShift = computeEqYShift(item.eq.bands, {
                 excludeBandIndex: item._airEqManaged ? 7 : -1,
                 baseY,
@@ -2345,6 +2378,343 @@ class AbletonService {
       },
       { immediate: true, recordHistory: false }
     );
+  }
+  // =========================================================================
+  // AUTO-SCAN ESPECTRAL REAL POR PISTA / BUS (v0.0.94)
+  // =========================================================================
+  isSpectralScanBusy() {
+    return Boolean(this._scanBusy);
+  }
+
+  cancelSpectralScan() {
+    if (this._scanAbort) {
+      this._scanAbort.abort();
+      return true;
+    }
+    return false;
+  }
+
+  getAutoScanTargets() {
+    const isEligible = (t) => {
+      if (!t || t.isReference || t.mute || t.hidden) return false;
+      if (store.settings.hideEmptyTracks && t.isEmpty) return false;
+      if (t.isEmpty && !t.isGroup) return false;
+      // Si la pista hija pertenece a un Bus muteado, no sonará aunque se solee
+      if (!t.isGroup) {
+        const busId = store.getTrackAbletonBusId(t);
+        if (busId) {
+          const bus = store.getTrackById(busId);
+          if (bus && bus.mute) return false;
+        }
+      }
+      return true;
+    };
+
+    if (store.viewMode === "macro") {
+      if (store.expandedMacroId) {
+        const node = store.getMacroNodeById(store.expandedMacroId);
+        return (node?.childTracks || []).filter((t) => !t.isGroup && isEligible(t));
+      }
+      const { nodes, looseTracks } = store.getMacroNodes();
+      const targets = [];
+      for (const n of nodes) {
+        if (n.kind === "bus" && n.busTrack && isEligible(n.busTrack)) {
+          targets.push(n.busTrack);
+        } else if (n.kind === "vgroup") {
+          for (const ch of n.childTracks || []) {
+            if (!ch.isGroup && isEligible(ch)) targets.push(ch);
+          }
+        }
+      }
+      for (const t of looseTracks || []) {
+        if (!t.isGroup && isEligible(t)) targets.push(t);
+      }
+      return targets;
+    }
+
+    return store.tracks.filter((t) => !t.isGroup && isEligible(t));
+  }
+
+  async scanTrackSpectral(item, options = {}) {
+    if (!item) return { ok: false, reason: "Seleccioná una pista para escanear." };
+    if (item.isReference) {
+      return { ok: false, reason: "Las pistas REF se capturan con 📸 Capturar REF, no con Auto-Scan." };
+    }
+    if (item.mute) {
+      return { ok: false, reason: `"${item.name}" está muteada. Desmuteala para escanear su audio.` };
+    }
+    return await this.scanTracksSpectral([item], options);
+  }
+
+  async _simulateDemoSpectralProfile(item, { durationMs = 320, signal = null, onProgress = null } = {}) {
+    const t0 = performance.now();
+    while (performance.now() - t0 < durationMs) {
+      if (signal?.aborted) throw new DOMException("Abortado", "AbortError");
+      if (onProgress) onProgress(clamp((performance.now() - t0) / durationMs, 0, 1));
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    if (onProgress) onProgress(1);
+
+    // Semilla determinista suave por nombre + rol para simular medición real en Modo Demo
+    const roleCfg = ROLES[item.role] || ROLES.other;
+    const baseHz = 20 * Math.pow(10, clamp((roleCfg.defaultY + HALF_H) / (HALF_H * 2), 0, 1) * 3);
+    let hash = 0;
+    const s = String(item.name || item.id);
+    for (let i = 0; i < s.length; i++) hash = ((hash << 5) - hash + s.charCodeAt(i)) | 0;
+    const jitter = ((Math.abs(hash) % 100) / 100 - 0.5) * 0.28;
+    const centroidHz = clamp(baseHz * Math.pow(2, jitter), 38, 14000);
+
+    const isWideRole = ["synth_pad", "overhead", "rhythm_gtr_l", "rhythm_gtr_r", "backing_vox", "piano_keys"].includes(item.role) || item.shape === "oblong";
+    const isPercRole = ["kick", "snare", "hihat", "tom", "floor_tom", "drums"].includes(item.role);
+    const stereoWidth = isWideRole ? 0.58 + (Math.abs(hash) % 25) / 100 : 0.08 + (Math.abs(hash) % 16) / 100;
+    const spreadOctaves = isWideRole ? 1.85 : isPercRole ? 1.35 : 0.95;
+    const crestDb = isPercRole ? 15.5 : isWideRole ? 7.8 : 11.2;
+
+    const bands = GIBSON_BANDS.map((b) => {
+      const center = Math.sqrt(b.minHz * b.maxHz);
+      const octDist = Math.abs(Math.log2(center / centroidHz));
+      const db = clamp(-16 - octDist * 9.5, -72, -10);
+      return {
+        key: b.key,
+        db,
+        width: b.maxHz <= 250 ? stereoWidth * 0.25 : stereoWidth,
+      };
+    });
+
+    return {
+      ok: true,
+      silent: false,
+      capturedAt: Date.now(),
+      centroidHz,
+      spreadOctaves,
+      stereoWidth: clamp(stereoWidth, 0, 1.3),
+      correlation: clamp(1 - stereoWidth * 0.65, -0.2, 1),
+      crestDb,
+      rmsDb: -22,
+      peakDb: -22 + crestDb,
+      avgLufs: -18,
+      bands,
+    };
+  }
+
+  async scanTracksSpectral(
+    targetTracks,
+    {
+      autoStartPlay = true,
+      settleMs = 160,
+      captureMs = 900,
+      silenceThresholdDb = -56,
+      onProgress = null,
+    } = {}
+  ) {
+    if (this.isBusy()) {
+      return { ok: false, reason: "Hay otra operación en curso. Esperá a que termine." };
+    }
+    if (store.isAbRefActive) {
+      return { ok: false, reason: "Salí de ⇄ A/B Ref antes de ejecutar el Auto-Scan." };
+    }
+
+    const targets = (Array.isArray(targetTracks) ? targetTracks : []).filter(
+      (t) => t && !t.isReference && !t.mute
+    );
+    if (targets.length === 0) {
+      return { ok: false, reason: "No hay pistas activas elegibles para escanear." };
+    }
+
+    const useSimulatedDemo = this.mode === "demo" && !store.isAudioRealConnected();
+    if (!useSimulatedDemo && !store.isAudioRealConnected()) {
+      return {
+        ok: false,
+        needAudioReal: true,
+        reason: "Conectá Audio Real (Loopback) en Opciones (⚙) antes de escanear pistas.",
+      };
+    }
+
+    const abortCtrl = new AbortController();
+    this._scanBusy = true;
+    this._scanAbort = abortCtrl;
+    const signal = abortCtrl.signal;
+
+    // Snapshot limpio de Solos/Mutes (no ensucia Ctrl+Z)
+    const savedSolosMutes = store.tracks.map((t) => ({
+      track: t,
+      solo: Boolean(t.solo),
+      mute: Boolean(t.mute),
+    }));
+
+    let startedPlaybackByScan = false;
+    let scannedCount = 0;
+    let silentCount = 0;
+    let aborted = false;
+    const results = [];
+
+    const emitProg = (idx, track, trackProgress = 0) => {
+      const total = targets.length;
+      const overall = total > 0 ? clamp((idx + trackProgress) / total, 0, 1) : 1;
+      const payload = {
+        active: true,
+        index: idx,
+        total,
+        currentTrackId: track?.id || null,
+        currentTrackName: track?.name || "",
+        progress: overall,
+        trackProgress,
+        scannedCount,
+        silentCount,
+      };
+      store.setAutoScanState(payload);
+      onProgress?.(payload);
+    };
+
+    const waitSafe = (ms) =>
+      new Promise((resolve, reject) => {
+        if (signal.aborted) return reject(new DOMException("Abortado", "AbortError"));
+        const id = setTimeout(() => {
+          signal.removeEventListener("abort", onAb);
+          resolve();
+        }, ms);
+        const onAb = () => {
+          clearTimeout(id);
+          reject(new DOMException("Abortado", "AbortError"));
+        };
+        signal.addEventListener("abort", onAb, { once: true });
+      });
+
+    try {
+      this._setBusy(true, `Auto-Scan espectral (0/${targets.length})...`);
+      emitProg(0, targets[0], 0);
+
+      // Asegurar reproducción activa
+      if (!store.isPlaying) {
+        if (!autoStartPlay) {
+          return { ok: false, reason: "Ableton no está reproduciendo. Dale Play e intentá de nuevo." };
+        }
+        startedPlaybackByScan = true;
+        if (this.mode === "demo") {
+          demoService.togglePlay();
+        } else if (typeof this.ableton?.song?.continuePlaying === "function") {
+          await this.ableton.song.continuePlaying().catch(() => this.ableton?.song?.startPlaying?.());
+        } else {
+          await this.ableton?.song?.startPlaying?.().catch(() => {});
+        }
+        await waitSafe(220);
+      }
+
+      // Limpiar solos previos para aislar cada pista sin sangrado
+      for (const entry of savedSolosMutes) {
+        if (entry.track.solo) {
+          await this.setSolo(entry.track, false, false);
+        }
+      }
+
+      let prevSoloed = null;
+      for (let i = 0; i < targets.length; i++) {
+        if (signal.aborted) throw new DOMException("Abortado", "AbortError");
+        const track = targets[i];
+
+        this._setBusy(true, `🎙 Escaneando ${i + 1}/${targets.length}: ${track.name}`);
+        emitProg(i, track, 0);
+
+        if (prevSoloed && prevSoloed !== track) {
+          await this.setSolo(prevSoloed, false, false);
+        }
+        await this.setSolo(track, true, false);
+        prevSoloed = track;
+
+        const profile = useSimulatedDemo
+          ? await this._simulateDemoSpectralProfile(track, {
+              durationMs: 320,
+              signal,
+              onProgress: (p) => emitProg(i, track, p),
+            })
+          : await audioAnalyzerService.captureAverageProfile({
+              settleMs,
+              durationMs: captureMs,
+              silenceThresholdDb,
+              signal,
+              onProgress: (p) => emitProg(i, track, p),
+            });
+
+        if (profile.ok && !profile.silent) {
+          store.setTrackMeasuredProfile(track.id, profile, { applyY: true });
+          scannedCount += 1;
+          results.push({ trackId: track.id, name: track.name, status: "measured", centroidHz: Math.round(profile.centroidHz) });
+        } else {
+          // No pisa datos previos si ya tenía medición
+          track._lastScanStatus = track.measuredProfile ? "silent-kept" : "silent";
+          silentCount += 1;
+          results.push({ trackId: track.id, name: track.name, status: "silent" });
+        }
+      }
+
+      return {
+        ok: true,
+        aborted: false,
+        simulated: useSimulatedDemo,
+        total: targets.length,
+        scannedCount,
+        silentCount,
+        results,
+      };
+    } catch (err) {
+      if (err?.name === "AbortError") {
+        aborted = true;
+        return {
+          ok: false,
+          aborted: true,
+          total: targets.length,
+          scannedCount,
+          silentCount,
+          results,
+          reason: "Auto-Scan cancelado por el usuario.",
+        };
+      }
+      console.error("Error durante Auto-Scan espectral:", err);
+      return {
+        ok: false,
+        aborted: false,
+        total: targets.length,
+        scannedCount,
+        silentCount,
+        reason: err?.message || "Error inesperado durante el Auto-Scan.",
+      };
+    } finally {
+      // Restaurar exactamente los Solos y Mutes previos (sin ensuciar Ctrl+Z)
+      for (const entry of savedSolosMutes) {
+        const t = entry.track;
+        if (Boolean(t.solo) !== entry.solo) {
+          await this.setSolo(t, entry.solo, false).catch(() => {});
+        }
+        if (Boolean(t.mute) !== entry.mute) {
+          await this.setMute(t, entry.mute, false).catch(() => {});
+        }
+      }
+
+      if (startedPlaybackByScan && store.isPlaying) {
+        if (this.mode === "demo") {
+          demoService.togglePlay();
+        } else {
+          await this.ableton?.song?.stopPlaying?.().catch(() => {});
+        }
+      }
+
+      this._scanBusy = false;
+      this._scanAbort = null;
+      this._setBusy(false, "");
+      store.setAutoScanState({
+        active: false,
+        index: targets.length,
+        total: targets.length,
+        currentTrackId: null,
+        currentTrackName: "",
+        progress: aborted ? 0 : 1,
+        scannedCount,
+        silentCount,
+      });
+      if (scannedCount > 0) store.scheduleSessionSave(300);
+      store.emit("mute-solo");
+      store.emit("request-mix-analysis");
+    }
   }
 }
 

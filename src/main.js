@@ -1,5 +1,6 @@
 import { store } from "./store.js";
 import { abletonService } from "./services/abletonService.js";
+import { audioAnalyzerService } from "./services/audioAnalyzerService.js";
 import { Stage3D } from "./scene/Stage3D.js";
 import { Interaction3D } from "./scene/Interaction3D.js";
 import { HudUI } from "./ui/HudUI.js";
@@ -683,6 +684,9 @@ function shouldStartInDemo() {
   const isLocal = host === "localhost" || host === "127.0.0.1" || host === "" || host.endsWith(".local");
   return !isLocal; // En GitHub Pages / web pública arranca directo en Modo Demo
 }
+window.addEventListener("beforeunload", () => {
+  audioAnalyzerService.disconnect({ emit: false });
+});
 
 stage.applySkin(store.settings.skin);
 stage.applyStageSettings();

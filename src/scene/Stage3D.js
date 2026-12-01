@@ -986,12 +986,11 @@ export class Stage3D {
             item._isSilentHidden ||
             item.smoothMeter > 0.002 ||
             item.meter > 0.002 ||
-            Math.abs((item.crestScale ?? 1) - 1) > 0.01 ||
-            item.locked;
+            Math.abs((item.crestScale ?? 1) - 1) > 0.01;
 
           if (needsSync) {
             const orb = this.orbs.get(item.id);
-            if (orb && orb.group.visible) {
+            if (orb && (orb.group.visible || item._isSilentHidden)) {
               orb.sync(this.camera, anySolo);
             }
           }

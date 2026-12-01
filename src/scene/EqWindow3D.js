@@ -13,6 +13,7 @@ import { store } from "../store.js";
 import { makeTextSprite } from "./TrackOrb.js";
 
 const FILTER_SHORT = ["HP48", "HP12", "LS", "BELL", "NOTCH", "HS", "LP12", "LP48"];
+const CURVE_POINTS = 48;
 
 export class EqWindow3D {
   constructor(scene) {
@@ -24,15 +25,192 @@ export class EqWindow3D {
     this.stripMeshes = [];
     this.barsGroup = new THREE.Group();
     this.ghostGroup = new THREE.Group();
+    this.overlayGroup = new THREE.Group();
     this.nodesGroup = new THREE.Group();
-    this.group.add(this.ghostGroup, this.barsGroup, this.nodesGroup);
+    this.group.add(this.ghostGroup, this.overlayGroup, this.barsGroup, this.nodesGroup);
 
     // Geometrías compartidas para evitar crear/destruir buffers WebGL en cada frame de arrastre
     this._unitBoxGeo = new THREE.BoxGeometry(1, 1, 0.08);
     this._nodeSphereGeo = new THREE.SphereGeometry(0.16, 20, 16);
 
+    // Curvas reutilizables para Espectro Live y Fantasma REF (cero alocaciones por frame)
+    this._lastOverlayAt = 0;
+    this._smoothDeltaX = new Float32Array(CURVE_POINTS);
+    this._refLegendSprite = null;
+    this._lastLegendText = "";
+
+    this._initAudioOverlay();
     this.buildBackdrop();
     this.buildInteractiveStrips();
+
+    store.on("audio-real-frame", () => {
+      if (!this.group.visible) return;
+      const now = performance.now();
+      if (now - this._lastOverlayAt < 50) return;
+      this._lastOverlayAt = now;
+      this.updateAudioOverlay();
+    });
+    store.on("audio-real-state", () => {
+      if (this.group.visible) this.updateAudioOverlay();
+    });
+    store.on("ref-profile-changed", () => {
+      if (this.group.visible) this.updateAudioOverlay();
+    });
+  }
+
+  _initAudioOverlay() {
+    this._refPositions = new Float32Array(CURVE_POINTS * 3);
+    this._refLineGeo = new THREE.BufferGeometry();
+    this._refLineGeo.setAttribute("position", new THREE.BufferAttribute(this._refPositions, 3));
+    this._refLineMat = new THREE.LineDashedMaterial({
+      color: 0xf59e0b,
+      dashSize: 0.16,
+      gapSize: 0.1,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    this._refLine = new THREE.Line(this._refLineGeo, this._refLineMat);
+    this._refLine.visible = false;
+    this.overlayGroup.add(this._refLine);
+
+    this._livePositions = new Float32Array(CURVE_POINTS * 3);
+    this._liveLineGeo = new THREE.BufferGeometry();
+    this._liveLineGeo.setAttribute("position", new THREE.BufferAttribute(this._livePositions, 3));
+    this._liveLineMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this._liveLine = new THREE.Line(this._liveLineGeo, this._liveLineMat);
+    this._liveLine.visible = false;
+    this.overlayGroup.add(this._liveLine);
+  }
+
+  _setOverlayLegend(text, color = "#fde68a") {
+    if (!text) {
+      if (this._refLegendSprite) this._refLegendSprite.visible = false;
+      this._lastLegendText = "";
+      return;
+    }
+    if (this._lastLegendText === text && this._refLegendSprite) {
+      this._refLegendSprite.visible = true;
+      return;
+    }
+    if (this._refLegendSprite) {
+      this._refLegendSprite.material.map?.dispose();
+      this._refLegendSprite.material.dispose();
+      this.overlayGroup.remove(this._refLegendSprite);
+    }
+    this._lastLegendText = text;
+    const sp = makeTextSprite(text, color, 17, true);
+    sp.scale.set(2.9, 0.52, 1);
+    sp.position.set(HALF_W - 1.55, HALF_H - 0.34, 0.24);
+    this._refLegendSprite = sp;
+    this.overlayGroup.add(sp);
+  }
+
+  updateAudioOverlay() {
+    if (!this.group.visible) return;
+    const ref = store.refProfile;
+    const refPts = ref?.spectrumLog;
+    const hasRef = Array.isArray(refPts) && refPts.length >= 2;
+    const isLive = store.isAudioRealLive();
+    const livePts = isLive ? store.audioReal.metrics?.spectrumLog : null;
+    const hasLive = Array.isArray(livePts) && livePts.length >= 2;
+
+    if (!hasRef && !hasLive) {
+      this._refLine.visible = false;
+      this._liveLine.visible = false;
+      this._setOverlayLegend("");
+      return;
+    }
+
+    const computeMeanDb = (pts) => {
+      let acc = 0;
+      let cnt = 0;
+      for (let i = 4; i < pts.length - 4; i++) {
+        if (pts[i].db > -80) {
+          acc += pts[i].db;
+          cnt += 1;
+        }
+      }
+      return cnt > 0 ? acc / cnt : -36;
+    };
+
+    if (hasRef && hasLive) {
+      // Modo comparativo directo:
+      // Línea naranja (REF) muestra la forma tonal de referencia y la línea cian muestra Δ(Mezcla - REF) en dB sobre la grilla ±15 dB
+      const refMean = computeMeanDb(refPts);
+      const liveMean = computeMeanDb(livePts);
+      const len = Math.min(CURVE_POINTS, refPts.length, livePts.length);
+
+      for (let i = 0; i < len; i++) {
+        const y = freqToEqY(refPts[i].freqHz);
+        const refRelDb = clamp((refPts[i].db - refMean) * 0.45, -12, 12);
+        this._refPositions[i * 3] = eqGainToX(refRelDb);
+        this._refPositions[i * 3 + 1] = y;
+        this._refPositions[i * 3 + 2] = -0.08;
+
+        const deltaDb = clamp((livePts[i].db - liveMean) - (refPts[i].db - refMean), -14, 14);
+        const targetX = eqGainToX(deltaDb);
+        this._smoothDeltaX[i] = this._smoothDeltaX[i] * 0.65 + targetX * 0.35;
+        this._livePositions[i * 3] = this._smoothDeltaX[i];
+        this._livePositions[i * 3 + 1] = y;
+        this._livePositions[i * 3 + 2] = -0.05;
+      }
+
+      this._refLineGeo.setDrawRange(0, len);
+      this._refLineGeo.attributes.position.needsUpdate = true;
+      this._refLine.computeLineDistances();
+      this._refLine.visible = true;
+
+      this._liveLineGeo.setDrawRange(0, len);
+      this._liveLineGeo.attributes.position.needsUpdate = true;
+      this._liveLine.visible = true;
+
+      this._setOverlayLegend(`🎙 LIVE Δ vs REF (${ref.name})`, "#fde68a");
+      return;
+    }
+
+    if (hasRef) {
+      // Solo REF guardada: dibuja la silueta tonal fantasma de REF centrada en 0 dB
+      const refMean = computeMeanDb(refPts);
+      const len = Math.min(CURVE_POINTS, refPts.length);
+      for (let i = 0; i < len; i++) {
+        const y = freqToEqY(refPts[i].freqHz);
+        const refRelDb = clamp((refPts[i].db - refMean) * 0.55, -13, 13);
+        this._refPositions[i * 3] = eqGainToX(refRelDb);
+        this._refPositions[i * 3 + 1] = y;
+        this._refPositions[i * 3 + 2] = -0.06;
+      }
+      this._refLineGeo.setDrawRange(0, len);
+      this._refLineGeo.attributes.position.needsUpdate = true;
+      this._refLine.computeLineDistances();
+      this._refLine.visible = true;
+      this._liveLine.visible = false;
+      this._setOverlayLegend(`--- REF: ${ref.name}`, "#fde68a");
+      return;
+    }
+
+    // Solo Audio Real LIVE (sin REF): muestra balance tonal en vivo alrededor del promedio
+    const liveMean = computeMeanDb(livePts);
+    const len = Math.min(CURVE_POINTS, livePts.length);
+    for (let i = 0; i < len; i++) {
+      const y = freqToEqY(livePts[i].freqHz);
+      const relDb = clamp((livePts[i].db - liveMean) * 0.55, -13, 13);
+      const targetX = eqGainToX(relDb);
+      this._smoothDeltaX[i] = this._smoothDeltaX[i] * 0.65 + targetX * 0.35;
+      this._livePositions[i * 3] = this._smoothDeltaX[i];
+      this._livePositions[i * 3 + 1] = y;
+      this._livePositions[i * 3 + 2] = -0.05;
+    }
+    this._liveLineGeo.setDrawRange(0, len);
+    this._liveLineGeo.attributes.position.needsUpdate = true;
+    this._liveLine.visible = true;
+    this._refLine.visible = false;
+    this._setOverlayLegend("🎙 Espectro LIVE", "#7dd3fc");
   }
 
   buildBackdrop() {
@@ -155,6 +333,9 @@ export class EqWindow3D {
     this.clearGroup(this.barsGroup);
     this.clearGroup(this.ghostGroup);
     this.clearGroup(this.nodesGroup);
+    this._refLine.visible = false;
+    this._liveLine.visible = false;
+    this._setOverlayLegend("");
     this.setHoveredStrip(-1);
   }
 
@@ -180,6 +361,7 @@ export class EqWindow3D {
     this.clearGroup(this.barsGroup);
     this.clearGroup(this.ghostGroup);
     this.clearGroup(this.nodesGroup);
+    this.updateAudioOverlay();
 
     const sel = store.getSelectedTracks();
     const item = sel[0];

@@ -2,7 +2,7 @@ import { ROLES } from "../data/roles.js";
 import { ABLETON_QUICK_SWATCHES } from "../data/colorTemplates.js";
 import {
   store, clamp, formatVolume, formatPan, yToFreq, formatFreq,
-  abletonVolToDb, getApparentVolumeLevel,
+  abletonVolToDb, getApparentVolumeLevel, getTrackBaseY,
 } from "../store.js";
 import { abletonService } from "../services/abletonService.js";
 import { getGibsonQuickEqForRole } from "../data/eqBands.js";
@@ -108,6 +108,11 @@ export class SidebarUI {
         if (this.autosaveBadge) this.autosaveBadge.textContent = "💾 Perfil";
       }, 2200);
     });
+    store.on("track-measured", () => {
+      this.updateInspector();
+      this.renderTrackList();
+    });
+    store.on("autoscan-state", () => this.syncAutoScanInspectorUI());
   }
 
   _normalizeSearch(str) {
@@ -516,6 +521,7 @@ export class SidebarUI {
         store.pushHistory(this.singleSliderBefore);
         this.singleSliderBefore = null;
       }
+      this._initInspectorSpectralScanUI();
     };
 
     [this.slPan, this.slVol, this.slSend, this.slY, this.slSize].forEach((sl) => {
@@ -727,7 +733,7 @@ export class SidebarUI {
     });
     resetSingle(this.slY, (item) => {
       if (!item.eq?.hasDevice) return;
-      item.y = ROLES[item.role]?.defaultY ?? 0;
+      item.y = getTrackBaseY(item);
       abletonService.applyYAxisTiltEq(item, { immediate: true });
     });
     resetSingle(this.slSize, (item) => {
@@ -916,6 +922,139 @@ export class SidebarUI {
       : `🔍 Entrar / Expandir Stem (${match?.name || "Stem"})`;
   }
 
+  _initInspectorSpectralScanUI() {
+    if (this.inspSingle && !document.getElementById("insp-spectral-scan-box")) {
+      const box = document.createElement("div");
+      box.id = "insp-spectral-scan-box";
+      box.className = "insp-spectral-box";
+      box.innerHTML = `
+        <div class="insp-measured-row">
+          <span id="insp-measured-badge" class="measured-badge is-est">~ Estimado</span>
+          <span id="insp-measured-meta" class="measured-meta-line"></span>
+          <button type="button" id="btn-clear-measured" class="icon-btn hidden" title="Borrar medición real y volver a estimación por rol">✕</button>
+        </div>
+        <div class="row" style="margin-top:5px;margin-bottom:0;">
+          <button type="button" id="btn-scan-track" class="mini-btn" title="Solea brevemente esta pista y mide su frecuencia, dispersión, ancho M/S y Crest reales">
+            🎙 Escanear Pista
+          </button>
+        </div>
+        <div id="insp-scan-feedback" class="insp-scan-feedback hidden"></div>
+      `;
+
+      if (this.eqTipBox && this.eqTipBox.parentElement === this.inspSingle) {
+        this.inspSingle.insertBefore(box, this.eqTipBox);
+      } else {
+        this.inspSingle.appendChild(box);
+      }
+
+      this.inspMeasuredBadge = box.querySelector("#insp-measured-badge");
+      this.inspMeasuredMeta = box.querySelector("#insp-measured-meta");
+      this.btnClearMeasured = box.querySelector("#btn-clear-measured");
+      this.btnScanTrack = box.querySelector("#btn-scan-track");
+      this.inspScanFeedback = box.querySelector("#insp-scan-feedback");
+
+      this.btnClearMeasured.addEventListener("click", () => {
+        this.btnClearMeasured.blur();
+        const cur = store.getSelectedTracks()[0];
+        if (!cur) return;
+        store.clearTrackMeasuredProfile(cur.id, { resetY: false });
+        this._showInspScanFeedback("Medición borrada (volvió a ~ Estimado).", false);
+      });
+
+      this.btnScanTrack.addEventListener("click", async () => {
+        this.btnScanTrack.blur();
+        if (abletonService.isSpectralScanBusy()) {
+          abletonService.cancelSpectralScan();
+          return;
+        }
+        const cur = store.getSelectedTracks()[0];
+        if (!cur) return;
+        const res = await abletonService.scanTrackSpectral(cur);
+        if (!res.ok) {
+          this._showInspScanFeedback(res.reason || "No se pudo escanear la pista.", true);
+        } else if (res.silentCount > 0) {
+          this._showInspScanFeedback(
+            cur.measuredProfile
+              ? "Silencio en este compás (se conservó la medición previa)."
+              : "Sin señal suficiente en este compás (probá donde suene la pista).",
+            true
+          );
+        } else {
+          const hz = res.results?.[0]?.centroidHz;
+          this._showInspScanFeedback(
+            `✓ Medido${res.simulated ? " (Demo)" : ""}: ${hz ? formatFreq(hz) : "perfil actualizado"}`,
+            false
+          );
+        }
+      });
+    }
+
+    if (this.inspMulti && !document.getElementById("btn-scan-selected-tracks")) {
+      const multiBtn = document.createElement("button");
+      multiBtn.type = "button";
+      multiBtn.id = "btn-scan-selected-tracks";
+      multiBtn.className = "mini-btn primary-soft";
+      multiBtn.style.cssText = "width:100%;margin-top:6px;";
+      multiBtn.textContent = "🎙 Escanear Selección";
+      multiBtn.title = "Escanea espectralmente una por una las pistas seleccionadas";
+      multiBtn.addEventListener("click", async () => {
+        multiBtn.blur();
+        if (abletonService.isSpectralScanBusy()) {
+          abletonService.cancelSpectralScan();
+          return;
+        }
+        const targets = store.getSelectedTracks().filter((t) => !t.isReference && !t.mute);
+        const res = await abletonService.scanTracksSpectral(targets);
+        if (!res.ok && !res.aborted && res.reason) {
+          alert(res.reason);
+        }
+      });
+      this.inspMulti.appendChild(multiBtn);
+      this.btnScanSelectedTracks = multiBtn;
+    }
+  }
+
+  _showInspScanFeedback(msg, isWarn = false) {
+    if (!this.inspScanFeedback) return;
+    clearTimeout(this._inspScanTimer);
+    this.inspScanFeedback.textContent = msg;
+    this.inspScanFeedback.className = "insp-scan-feedback" + (isWarn ? " is-warn" : "");
+    this._inspScanTimer = setTimeout(() => {
+      this.inspScanFeedback?.classList.add("hidden");
+    }, 4800);
+  }
+
+  syncAutoScanInspectorUI() {
+    const st = store.autoScanState || {};
+    const sel = store.getSelectedTracks();
+
+    if (this.btnScanTrack) {
+      if (st.active) {
+        const isThis = sel.length === 1 && st.currentTrackId === sel[0].id;
+        this.btnScanTrack.disabled = false;
+        this.btnScanTrack.textContent = isThis
+          ? `⏹ Escaneando ${Math.round((st.trackProgress || 0) * 100)}%`
+          : `⏹ Cancelar Scan (${(st.index || 0) + 1}/${st.total || 1})`;
+        this.btnScanTrack.classList.add("is-scanning");
+      } else {
+        const item = sel.length === 1 ? sel[0] : null;
+        this.btnScanTrack.classList.remove("is-scanning");
+        this.btnScanTrack.disabled = !item || Boolean(item.isReference) || Boolean(item.mute);
+        this.btnScanTrack.textContent = item?.measuredProfile ? "🎙 Re-escanear Pista" : "🎙 Escanear Pista";
+      }
+    }
+
+    if (this.btnScanSelectedTracks) {
+      if (st.active) {
+        this.btnScanSelectedTracks.textContent = `⏹ Cancelar Scan (${(st.index || 0) + 1}/${st.total || 1})`;
+      } else {
+        const eligible = sel.filter((t) => !t.isReference && !t.mute).length;
+        this.btnScanSelectedTracks.disabled = eligible === 0;
+        this.btnScanSelectedTracks.textContent = `🎙 Escanear Selección (${eligible})`;
+      }
+    }
+  }
+
   updateInspector() {
     const sel = store.getSelectedTracks();
     const unit = store.settings.volUnit;
@@ -944,6 +1083,14 @@ export class SidebarUI {
       this.valSize.textContent = "1.00x";
       this.yReadonlyHint?.classList.add("hidden");
       this.eqTipBox.classList.add("hidden");
+      if (this.inspMeasuredBadge) {
+        this.inspMeasuredBadge.textContent = "~ Estimado";
+        this.inspMeasuredBadge.className = "measured-badge is-est";
+      }
+      if (this.inspMeasuredMeta) this.inspMeasuredMeta.textContent = "";
+      this.btnClearMeasured?.classList.add("hidden");
+      this.inspScanFeedback?.classList.add("hidden");
+      this.syncAutoScanInspectorUI();
       this._syncMacroExpandButton();
       return;
     }
@@ -990,7 +1137,11 @@ export class SidebarUI {
       this.valY.textContent = `${formatFreq(yToFreq(item.y))} · ${bandLabel}`;
 
       const sc = item.sizeScale ?? 1.0;
-      const autoMult = autoOn ? (item.crestScale ?? 1.0) * (item._eqLowCutScale ?? 1.0) : 1.0;
+      const mp = item.measuredProfile;
+      const crestScale = mp && Number.isFinite(mp.crestDb)
+        ? clamp(1.0 + (11.0 - mp.crestDb) * 0.032, 0.72, 1.28)
+        : (item.crestScale ?? 1.0);
+      const autoMult = autoOn ? crestScale * (item._eqLowCutScale ?? 1.0) : 1.0;
       const shownScale = clamp(sc * autoMult, 0.4, 2.4);
       this.slSize.value = autoOn ? shownScale : sc;
       this.valSize.textContent = autoOn ? `Auto ${shownScale.toFixed(2)}x` : `${sc.toFixed(2)}x`;
@@ -1023,6 +1174,28 @@ export class SidebarUI {
       } else {
         this.eqTipBox.classList.add("hidden");
       }
+      if (this.inspMeasuredBadge) {
+        if (mp && Number.isFinite(mp.centroidHz)) {
+          this.inspMeasuredBadge.textContent = "🎙 Medido";
+          this.inspMeasuredBadge.className = "measured-badge is-measured";
+          const wPct = Math.round((mp.stereoWidth || 0) * 100);
+          const cr = Number.isFinite(mp.crestDb) ? `${mp.crestDb.toFixed(1)}dB` : "--";
+          this.inspMeasuredMeta.textContent = `${formatFreq(mp.centroidHz)} · M/S ${wPct}% · Crest ${cr}`;
+          this.inspMeasuredMeta.title =
+            item._lastScanStatus === "silent-kept"
+              ? "Último scan en silencio: se conservó la medición anterior"
+              : `Centroide: ${formatFreq(mp.centroidHz)} · Dispersión: ${mp.spreadOctaves ?? "--"} oct · Ancho M/S: ${wPct}% · Crest: ${cr}`;
+          this.btnClearMeasured?.classList.remove("hidden");
+        } else {
+          this.inspMeasuredBadge.textContent = "~ Estimado";
+          this.inspMeasuredBadge.className = "measured-badge is-est";
+          this.inspMeasuredMeta.textContent =
+            item._lastScanStatus === "silent" ? "Sin señal en último scan" : "Por rol / EQ";
+          this.inspMeasuredMeta.title = "";
+          this.btnClearMeasured?.classList.add("hidden");
+        }
+      }
+      this.syncAutoScanInspectorUI();
       this._syncMacroExpandButton();
       return;
     }
@@ -1273,6 +1446,12 @@ export class SidebarUI {
       : "";
 
     const refBadge = document.createElement("span");
+    const measuredDot = document.createElement("span");
+    measuredDot.className = "measured-dot" + (item.measuredProfile ? "" : " hidden");
+    if (item.measuredProfile) {
+      const mp = item.measuredProfile;
+      measuredDot.title = `🎙 Medido: ${formatFreq(mp.centroidHz)} · Ancho M/S ${Math.round((mp.stereoWidth || 0) * 100)}% · Crest ${mp.crestDb ?? "--"} dB`;
+    }
     refBadge.className = "ref-badge" + (item.isReference ? "" : " hidden");
     refBadge.textContent = "REF";
     refBadge.title = "Pista de Referencia: excluida de colisiones, ocupación 3D y presets";
@@ -1313,7 +1492,7 @@ export class SidebarUI {
       store.pushHistory(store.captureSnapshot());
       item.role = sel.value;
       const cfg = ROLES[item.role] || ROLES.other;
-      item.y = clamp(cfg.defaultY + (item._lastEqYShift || 0), -3 + 0.3, 3 - 0.3);
+      item.y = clamp(getTrackBaseY(item) + (item._lastEqYShift || 0), -3 + 0.3, 3 - 0.3);
       item.shape = cfg.shape || "sphere";
       this.onTrackVisualChanged(item);
       if (store.selectedIds.has(item.id)) this.updateInspector();
@@ -1325,7 +1504,7 @@ export class SidebarUI {
       else store.setSelection([item.id]);
     });
 
-    div.append(chk, sw, nm, refBadge, eqBadge, dynBadge, btnEye, btnLock, btnM, btnS, sel);
+    div.append(chk, sw, nm, measuredDot, refBadge, eqBadge, dynBadge, btnEye, btnLock, btnM, btnS, sel);
 
     // Si está dentro de un grupo virtual del front, permite quitarlo del grupo virtual sin tocar Ableton
     if (inVirtualGroupId) {

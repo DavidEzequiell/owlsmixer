@@ -35,8 +35,14 @@ export function formatPan(pan) {
   if (Math.abs(pan) < 0.01) return "C";
   return pan < 0 ? `${Math.round(-pan * 50)}L` : `${Math.round(pan * 50)}R`;
 }
-
-export const APP_VERSION = "0.0.93";
+export function getTrackBaseY(track) {
+  const mp = track?.measuredProfile;
+  if (mp && typeof mp.baseY === "number" && Number.isFinite(mp.baseY)) {
+    return clamp(mp.baseY, -HALF_H + 0.3, HALF_H - 0.3);
+  }
+  return ROLES[track?.role]?.defaultY ?? 0;
+}
+export const APP_VERSION = "0.0.94";
 
 const SETTINGS_KEY = "owls3d_settings_v3";
 const SESSIONS_INDEX_KEY = "owls3d_sessions_index_v1";
@@ -66,6 +72,8 @@ const DEFAULT_SETTINGS = {
   autoSize: true,          // Crest Factor + corte <300Hz en EQ
   graphicsQuality: "balanced",
   skin: "gibson_dark",
+  audioInputDeviceId: "",
+  audioFileMonitorMute: false,
 };
 
 function loadSettings() {
@@ -138,11 +146,51 @@ class Store extends EventTarget {
     this.abRefSavedState = null;
 
     // Telemetría Master & Análisis Psicoacústico
+    // Telemetría Master & Análisis Psicoacústico
     this.masterStats = {
       connected: false,
       shortTermLufs: -Infinity,
       peakDb: -Infinity,
       clipping: false,
+    };
+    this.audioReal = {
+      status: "disconnected", // "disconnected" | "connecting" | "connected" | "silent" | "error"
+      sourceType: null,       // null | "device" | "file"
+      deviceId: "",
+      deviceLabel: "",
+      fileName: "",
+      filePlaying: false,
+      sampleRate: 48000,
+      errorMessage: "",
+      lastSignalAt: 0,
+      metrics: {
+        momentaryLufs: -Infinity,
+        shortTermLufs: -Infinity,
+        peakDb: -Infinity,
+        peakLDb: -Infinity,
+        peakRDb: -Infinity,
+        truePeakDb: -Infinity,
+        rmsDb: -Infinity,
+        crestDb: 0,
+        correlation: 1,
+        stereoWidth: 0,
+        lrBalance: 0,
+        centroidHz: 0,
+        spreadOctaves: 0,
+        bands: [],
+        spectrumLog: [],
+      },
+    };
+    this.refProfile = null;
+    this.autoScanState = {
+      active: false,
+      index: 0,
+      total: 0,
+      currentTrackId: null,
+      currentTrackName: "",
+      progress: 0,
+      scannedCount: 0,
+      silentCount: 0,
     };
     this.mixAnalysis = {
       occupancyPct: 0,
@@ -230,6 +278,131 @@ class Store extends EventTarget {
     } catch {}
     this.emit("settings", this.settings);
   }
+  isAudioRealConnected() {
+    const st = this.audioReal?.status;
+    return st === "connected" || st === "silent";
+  }
+
+  isAudioRealLive() {
+    return this.audioReal?.status === "connected";
+  }
+
+  setAudioRealState(patch) {
+    if (!patch || typeof patch !== "object") return;
+    this.audioReal = { ...this.audioReal, ...patch };
+    this.emit("audio-real-state", this.audioReal);
+  }
+
+  setAudioRealMetrics(metrics) {
+    if (!metrics || typeof metrics !== "object") return;
+    this.audioReal.metrics = metrics;
+    this.emit("audio-real-frame", metrics);
+  }
+
+  setRefProfile(profile) {
+    if (!profile || !Array.isArray(profile.bands)) return false;
+    const round2 = (n) => (Number.isFinite(n) ? Math.round(n * 100) / 100 : null);
+    this.refProfile = {
+      name: String(profile.name || "Referencia").trim(),
+      capturedAt: profile.capturedAt || Date.now(),
+      avgLufs: round2(profile.avgLufs),
+      peakDb: round2(profile.peakDb),
+      rmsDb: round2(profile.rmsDb),
+      crestDb: round2(profile.crestDb) ?? 0,
+      correlation: round2(profile.correlation) ?? 1,
+      stereoWidth: round2(profile.stereoWidth) ?? 0,
+      bands: profile.bands.map((b) => ({
+        key: b.key,
+        label: b.label,
+        shortLabel: b.shortLabel,
+        minHz: b.minHz,
+        maxHz: b.maxHz,
+        color: b.color,
+        db: round2(b.db) ?? -100,
+        norm: round2(b.norm) ?? 0,
+        width: round2(b.width) ?? 0,
+      })),
+      spectrumLog: Array.isArray(profile.spectrumLog)
+        ? profile.spectrumLog.map((p) => ({
+            freqHz: Math.round(p.freqHz * 10) / 10,
+            db: round2(p.db) ?? -100,
+            norm: round2(p.norm) ?? 0,
+            width: round2(p.width) ?? 0,
+          }))
+        : [],
+    };
+    this.scheduleSessionSave();
+    this.emit("ref-profile-changed", this.refProfile);
+    return true;
+  }
+
+  clearRefProfile() {
+    if (!this.refProfile) return;
+    this.refProfile = null;
+    this.scheduleSessionSave();
+    this.emit("ref-profile-changed", null);
+  }
+  setAutoScanState(patch) {
+    if (!patch || typeof patch !== "object") return;
+    this.autoScanState = { ...this.autoScanState, ...patch };
+    this.emit("autoscan-state", this.autoScanState);
+  }
+
+  setTrackMeasuredProfile(trackId, rawProfile, { applyY = true } = {}) {
+    const t = this.getTrackById(trackId);
+    if (!t || !rawProfile || !Number.isFinite(rawProfile.centroidHz)) return false;
+
+    const r2 = (n) => (Number.isFinite(n) ? Math.round(n * 100) / 100 : null);
+    const centroidHz = clamp(Math.round(rawProfile.centroidHz), 25, 18000);
+    const measuredY = clamp(freqToY(centroidHz), -HALF_H + 0.3, HALF_H - 0.3);
+    const eqShift = Number(t._lastEqYShift) || 0;
+    const baseY = clamp(measuredY - eqShift, -HALF_H + 0.3, HALF_H - 0.3);
+
+    t.measuredProfile = {
+      measuredAt: rawProfile.capturedAt || Date.now(),
+      centroidHz,
+      baseY: r2(baseY),
+      spreadOctaves: r2(clamp(rawProfile.spreadOctaves ?? 1.2, 0.2, 4.2)),
+      stereoWidth: r2(clamp(rawProfile.stereoWidth ?? 0, 0, 1.5)),
+      correlation: r2(clamp(rawProfile.correlation ?? 1, -1, 1)),
+      crestDb: r2(clamp(rawProfile.crestDb ?? 10, 0, 30)),
+      rmsDb: r2(rawProfile.rmsDb),
+      peakDb: r2(rawProfile.peakDb),
+      avgLufs: r2(rawProfile.avgLufs),
+      bands: Array.isArray(rawProfile.bands)
+        ? rawProfile.bands.map((b) => ({
+            key: b.key,
+            db: r2(b.db) ?? -100,
+            width: r2(b.width) ?? 0,
+          }))
+        : [],
+    };
+    t._lastScanStatus = "measured";
+
+    if (applyY && !t.locked) {
+      t.y = measuredY;
+    }
+
+    this.scheduleSessionSave();
+    this.emit("track-measured", t);
+    this.emit("track-changed", t);
+    return true;
+  }
+
+  clearTrackMeasuredProfile(trackId, { resetY = false } = {}) {
+    const t = this.getTrackById(trackId);
+    if (!t) return false;
+    t.measuredProfile = null;
+    t._lastScanStatus = null;
+    if (resetY && !t.locked) {
+      t.y = ROLES[t.role]?.defaultY ?? 0;
+    }
+    this.scheduleSessionSave();
+    this.emit("track-measured", t);
+    this.emit("track-changed", t);
+    this.emit("request-mix-analysis");
+    return true;
+  }   
   // Limpia el estado efímero de sesión (al cambiar Demo ↔ Live o cambiar de proyecto)
   // Limpia el estado efímero de sesión (al cambiar Demo ↔ Live o cambiar de proyecto)
   resetSessionState() {
@@ -248,6 +421,7 @@ class Store extends EventTarget {
     this.expandedMacroId = null;
     this.isAbRefActive = false;
     this.abRefSavedState = null;
+    this.refProfile = null;
     this.scenes = [];
     this.scenesAutoEnabled = false;
     this.syncLocators = false;
@@ -261,6 +435,8 @@ class Store extends EventTarget {
     this.emit("selection");
     this.emit("macro-changed", this.expandedMacroId);
     this.emit("ab-ref-changed", false);
+    this.emit("ref-profile-changed", null);
+    
   }
 
   pruneInvalidSelection() {
@@ -588,6 +764,7 @@ class Store extends EventTarget {
         locked: t.locked,
         isReference: Boolean(t.isReference),
         vGroupId: t.vGroupId,
+        measuredProfile: t.measuredProfile ? { ...t.measuredProfile } : null,
         eqBands: t.eq?.bound
           ? t.eq.bands.map((b) => ({
               bandNum: b.bandNum,
@@ -691,7 +868,7 @@ class Store extends EventTarget {
               pan: 0,
               vol: 0.85, // 0.0 dB neutro de Ableton Live
               sendA: 0,
-              y: ROLES[t.role]?.defaultY ?? 0,
+              y: getTrackBaseY(t),
               shape: "sphere",
               sizeScale: 1.0,
               eqBands: Array.isArray(t.eqBands)
@@ -828,6 +1005,7 @@ class Store extends EventTarget {
       scenes: this.scenes,
       scenesAutoEnabled: this.scenesAutoEnabled,
       syncLocators: Boolean(this.syncLocators),
+      refProfile: this.refProfile || null,
       tracksMeta: this.tracks.map((t) => ({
         id: t.id,
         name: t.name,
@@ -840,6 +1018,7 @@ class Store extends EventTarget {
         locked: Boolean(t.locked),
         isReference: Boolean(t.isReference),
         vGroupId: t.vGroupId || null,
+        measuredProfile: t.measuredProfile || null,
       })),
     };
 
@@ -909,6 +1088,10 @@ class Store extends EventTarget {
       t.locked = Boolean(meta.locked);
       t.isReference = !t.isGroup && Boolean(meta.isReference);
       t.vGroupId = !t.isGroup && meta.vGroupId && validVGroups.has(meta.vGroupId) ? meta.vGroupId : null;
+      t.measuredProfile =
+        meta.measuredProfile && Number.isFinite(meta.measuredProfile.centroidHz)
+          ? { ...meta.measuredProfile }
+          : null;
     }
 
     if (data.banks && typeof data.banks === "object") {
@@ -926,6 +1109,12 @@ class Store extends EventTarget {
       this.syncLocators = Boolean(data.syncLocators);
     }
 
+    if (data.refProfile && Array.isArray(data.refProfile.bands)) {
+      this.refProfile = data.refProfile;
+    } else {
+      this.refProfile = null;
+    }
+    this.emit("ref-profile-changed", this.refProfile);
     this.lastAutosaveAt = data.updatedAt || Date.now();
     this.lastSessionRestored = true;
     this.emit("session-restored", { updatedAt: this.lastAutosaveAt });
@@ -1076,6 +1265,7 @@ class Store extends EventTarget {
       reverb: { decay: this.reverbInfo.decay, predelay: this.reverbInfo.predelay },
       snapshot: this.captureSnapshot(),
       scenes: this.scenes,
+      refProfile: this.refProfile || null,
     };
   }
 }
