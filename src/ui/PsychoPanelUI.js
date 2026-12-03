@@ -1,4 +1,4 @@
-import { LUFS_TARGETS, formatFreq, computeCarvePlan } from "../engine/psychoacoustics.js";
+import { LUFS_TARGETS, formatFreq, computeCarvePlan, diagnoseMixVsRef } from "../engine/psychoacoustics.js";
 import { store, clamp, formatPan } from "../store.js";
 import { abletonService } from "../services/abletonService.js";
 import { audioAnalyzerService, GIBSON_BANDS } from "../services/audioAnalyzerService.js";
@@ -46,6 +46,8 @@ export class PsychoPanelUI {
 
     // Estado Audio Real & Comparativa REF
     this._matchRefLevel = true;
+    this._refDiagOpen = false;
+    this._lastRefDiag = null;
     this._autoScanLoop = false;
     this._capturingRef = false;
     this._lastTextUpdateAt = 0;
@@ -632,6 +634,8 @@ export class PsychoPanelUI {
 
     if (!this.refSummaryEl) return;
     if (!ref) {
+      this._refDiagOpen = false;
+      this._lastRefDiag = null;
       this.refSummaryEl.innerHTML = "";
       return;
     }
@@ -640,6 +644,35 @@ export class PsychoPanelUI {
     const refCrestStr = Number.isFinite(ref.crestDb) ? `${ref.crestDb.toFixed(1)} dB` : "--";
     const refWidthPct = Math.round((ref.stereoWidth || 0) * 100);
 
+    let topWrap = this.refSummaryEl.querySelector(".ref-sum-live-wrap");
+    let diagWrap = this.refSummaryEl.querySelector(".ref-diag-box");
+    if (!topWrap) {
+      this.refSummaryEl.innerHTML = `
+        <div class="ref-sum-live-wrap"></div>
+        <div class="ref-diag-actions">
+          <button type="button" id="btn-run-ref-diag" class="mini-btn primary-soft" style="width:100%;">
+            🩺 Diagnóstico vs REF (1-Clic)
+          </button>
+        </div>
+        <div class="ref-diag-box hidden"></div>
+      `;
+      topWrap = this.refSummaryEl.querySelector(".ref-sum-live-wrap");
+      diagWrap = this.refSummaryEl.querySelector(".ref-diag-box");
+      const btnDiag = this.refSummaryEl.querySelector("#btn-run-ref-diag");
+      btnDiag?.addEventListener("click", () => {
+        btnDiag.blur();
+        if (!store.isAudioRealLive()) {
+          this._showRefFeedback("Reproducí tu mezcla con Audio Real para diagnosticar contra REF.", true);
+          return;
+        }
+        this._refDiagOpen = true;
+        this._lastRefDiag = diagnoseMixVsRef(store.audioReal.metrics, store.refProfile, store.tracks, {
+          matchLevel: this._matchRefLevel,
+        });
+        this._renderRefDiagBox(diagWrap, this._lastRefDiag);
+      });
+    }
+
     let deltaHtml = `<span class="ref-sum-hint">Reproducí tu mezcla con Audio Real para ver desvíos en vivo</span>`;
     if (isLive) {
       const liveLufs = Number.isFinite(metrics.shortTermLufs) ? metrics.shortTermLufs : metrics.momentaryLufs;
@@ -647,7 +680,6 @@ export class PsychoPanelUI {
       const dCrest = Number.isFinite(metrics.crestDb) && Number.isFinite(ref.crestDb) ? metrics.crestDb - ref.crestDb : NaN;
       const dWidth = Math.round(((metrics.stereoWidth || 0) - (ref.stereoWidth || 0)) * 100);
 
-      // Alerta rápida de ancho estéreo por banda más desviada
       let widthHint = "";
       if (Array.isArray(metrics.bands) && Array.isArray(ref.bands)) {
         let worstIdx = -1;
@@ -676,11 +708,98 @@ export class PsychoPanelUI {
         `</div>${widthHint}`;
     }
 
-    this.refSummaryEl.innerHTML =
+    topWrap.innerHTML =
       `<div class="ref-sum-top">` +
       `<span class="ref-sum-name" title="${ref.name}">REF: ${ref.name}</span>` +
       `<span class="ref-sum-meta">${refLufsStr} · Crest ${refCrestStr} · ${refWidthPct}%</span>` +
       `</div>${deltaHtml}`;
+
+    if (this._refDiagOpen && this._lastRefDiag && diagWrap) {
+      this._renderRefDiagBox(diagWrap, this._lastRefDiag);
+    }
+  }
+
+  _renderRefDiagBox(boxEl, diag) {
+    if (!boxEl || !diag) return;
+    boxEl.classList.remove("hidden");
+    boxEl.innerHTML = "";
+
+    const header = document.createElement("div");
+    header.className = "ref-diag-header";
+    const title = document.createElement("span");
+    title.textContent = diag.status === "ok"
+      ? "✓ Balance dentro de ±2.2 dB respecto a REF"
+      : `Desvíos detectados vs REF (${this._matchRefLevel ? "nivel igualado" : "real"}):`;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "icon-btn";
+    close.textContent = "✕";
+    close.addEventListener("click", () => {
+      this._refDiagOpen = false;
+      boxEl.classList.add("hidden");
+    });
+    header.append(title, close);
+    boxEl.appendChild(header);
+
+    if (!diag.findings || diag.findings.length === 0) return;
+
+    diag.findings.forEach((f) => {
+      const card = document.createElement("div");
+      card.className = "ref-diag-card" + (f.direction === "excess" ? " is-excess" : " is-deficit");
+
+      const top = document.createElement("div");
+      top.className = "ref-diag-line";
+      const sign = f.deltaDb > 0 ? "+" : "";
+      top.innerHTML = `<b>${sign}${f.deltaDb.toFixed(1)} dB</b> en <b>${f.label}</b> (${f.shortLabel})`;
+      card.appendChild(top);
+
+      if (!f.culprits || f.culprits.length === 0) {
+        const none = document.createElement("div");
+        none.className = "ref-diag-sub";
+        none.textContent = "Ejecutá Auto-Scan para señalar pistas responsables en esta banda.";
+        card.appendChild(none);
+      } else {
+        const list = document.createElement("div");
+        list.className = "ref-diag-culprits";
+        f.culprits.forEach((c) => {
+          const row = document.createElement("div");
+          row.className = "ref-culprit-row";
+
+          const nameBtn = document.createElement("button");
+          nameBtn.type = "button";
+          nameBtn.className = "ref-culprit-name";
+          const tag = c.measured ? `~${c.sharePct}%` : "est.";
+          nameBtn.textContent = `${c.track.name} (${tag})`;
+          nameBtn.title = "Clic para seleccionar pista";
+          nameBtn.addEventListener("click", () => {
+            nameBtn.blur();
+            store.setSelection([c.track.id]);
+          });
+
+          const actBtn = document.createElement("button");
+          actBtn.type = "button";
+          actBtn.className = "mini-btn ref-culprit-act";
+          const gSign = c.suggestedGainDb > 0 ? "+" : "";
+          actBtn.textContent = c.track.eq?.hasDevice
+            ? `${gSign}${c.suggestedGainDb} dB @ ${formatFreq(c.targetHz)}`
+            : `Vol ${gSign}${(c.suggestedGainDb * 0.65).toFixed(1)} dB`;
+          actBtn.disabled = Boolean(c.track.locked);
+          actBtn.addEventListener("click", async () => {
+            actBtn.blur();
+            actBtn.disabled = true;
+            const res = await abletonService.applyRefBandNudge(c.track, c.targetHz, c.suggestedGainDb);
+            if (res?.summary) this._showRefFeedback(res.summary, !res.ok);
+            actBtn.disabled = Boolean(c.track.locked);
+          });
+
+          row.append(nameBtn, actBtn);
+          list.appendChild(row);
+        });
+        card.appendChild(list);
+      }
+
+      boxEl.appendChild(card);
+    });
   }
 
   _drawRtaCanvas() {
@@ -982,7 +1101,18 @@ export class PsychoPanelUI {
     ];
     const lowStereo = a.lowEndStereoWarnings || [];
 
-    if (allCollisions.length === 0 && lowStereo.length === 0) {
+    const phaseWarns = a.phaseWarnings || [];
+    const subWarns = a.unexpectedSubWarnings || [];
+    const clipWarns = a.clippingWarnings || [];
+    
+
+    if (
+      allCollisions.length === 0 &&
+      lowStereo.length === 0 &&
+      phaseWarns.length === 0 &&
+      subWarns.length === 0 &&
+      clipWarns.length === 0
+    ) {
       const ok = document.createElement("div");
       ok.className = "collision-ok";
       ok.textContent = ignoredCount > 0
@@ -1248,6 +1378,98 @@ export class PsychoPanelUI {
         btn.blur();
         store.setSelection(lowStereo.map((w) => w.id));
       });
+      clipWarns.slice(0, 3).forEach((w) => {
+      const track = store.getTrackById(w.id);
+      if (!track) return;
+      const card = document.createElement("div");
+      card.className = "collision-card is-mud";
+      card.innerHTML = `
+        <div class="collision-card-top">
+          <button type="button" class="collision-item">
+            <span class="col-names">🔴 Clipping: ${w.name}</span>
+            <span class="col-meta">${w.peakDb.toFixed(1)} dBFS</span>
+          </button>
+        </div>
+      `;
+      card.querySelector(".collision-item").addEventListener("click", () => store.setSelection([w.id]));
+      const actions = document.createElement("div");
+      actions.className = "collision-actions";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mini-btn carve-btn suggested";
+      btn.textContent = "⬇ Bajar −2.0 dB";
+      btn.disabled = Boolean(track.locked);
+      btn.addEventListener("click", async () => {
+        btn.blur();
+        const res = await abletonService.trimTrackClipGain(track, -2.0);
+        if (res && !res.ok) this.showCarveFeedback(res);
+      });
+      actions.appendChild(btn);
+      card.appendChild(actions);
+      this.collisionList.appendChild(card);
+    });
+
+    phaseWarns.slice(0, 3).forEach((w) => {
+      const track = store.getTrackById(w.id);
+      if (!track) return;
+      const card = document.createElement("div");
+      card.className = "collision-card is-mud";
+      card.innerHTML = `
+        <div class="collision-card-top">
+          <button type="button" class="collision-item">
+            <span class="col-names">⚠ Fase / Cancelación Mono: ${w.name}</span>
+            <span class="col-meta">Corr ${w.correlation}</span>
+          </button>
+        </div>
+      `;
+      card.querySelector(".collision-item").addEventListener("click", () => store.setSelection([w.id]));
+      const actions = document.createElement("div");
+      actions.className = "collision-actions";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mini-btn carve-btn suggested";
+      btn.textContent = w.hasUtility ? "↔ Reducir Width (Utility)" : "ℹ Sin Utility en pista";
+      btn.disabled = Boolean(track.locked);
+      btn.addEventListener("click", async () => {
+        btn.blur();
+        const res = await abletonService.narrowTrackUtilityWidth(track, 0.25);
+        if (res && !res.ok) this.showCarveFeedback(res);
+      });
+      actions.appendChild(btn);
+      card.appendChild(actions);
+      this.collisionList.appendChild(card);
+    });
+
+    subWarns.slice(0, 3).forEach((w) => {
+      const track = store.getTrackById(w.id);
+      if (!track) return;
+      const card = document.createElement("div");
+      card.className = "collision-card";
+      card.innerHTML = `
+        <div class="collision-card-top">
+          <button type="button" class="collision-item">
+            <span class="col-names">⚠ Sub inesperado (<150 Hz): ${w.name}</span>
+            <span class="col-meta">~${formatFreq(w.peakHz)} (${w.lowEnergyDb} dB)</span>
+          </button>
+        </div>
+      `;
+      card.querySelector(".collision-item").addEventListener("click", () => store.setSelection([w.id]));
+      const actions = document.createElement("div");
+      actions.className = "collision-actions";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mini-btn carve-btn suggested";
+      btn.textContent = w.hasEq ? `✂ HPF limpio @ ${w.suggestedHpfHz} Hz` : "ℹ Agregá EQ Eight en Live";
+      btn.disabled = Boolean(track.locked);
+      btn.addEventListener("click", async () => {
+        btn.blur();
+        const res = await abletonService.applyCleanHpf(track, w.suggestedHpfHz);
+        if (res && !res.ok) this.showCarveFeedback(res);
+      });
+      actions.appendChild(btn);
+      card.appendChild(actions);
+      this.collisionList.appendChild(card);
+    });
 
       card.appendChild(btn);
       this.collisionList.appendChild(card);

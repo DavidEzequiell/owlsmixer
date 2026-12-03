@@ -1444,59 +1444,30 @@ class AudioAnalyzerService {
     };
   }
 
-  async captureAverageProfile({
-    durationMs = 2000,
-    settleMs = 0,
-    silenceThresholdDb = -58,
-    frameGateDb = null,
-    minActiveFrames = 3,
-    accumulator = null,
-    onProgress = null,
-    signal = null,
-  } = {}) {
-    if (!this.isConnected()) {
-      return { ok: false, silent: true, reason: "Audio Real desconectado" };
-    }
-    this._activeCaptures += 1;
+  flushAnalysisBuffers({ smoothing = null } = {}) {
+    this._resetRuntimeState();
+    const analysers = [this.analyserL, this.analyserR, this.analyserM, this.analyserS].filter(Boolean);
+    if (analysers.length === 0) return;
+
+    const prevSmoothings = analysers.map((an) => an.smoothingTimeConstant);
     try {
-      const waitMs = (ms) =>
-        new Promise((resolve, reject) => {
-          if (signal?.aborted) return reject(new DOMException("Abortado", "AbortError"));
-          const id = setTimeout(() => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-          }, ms);
-          const onAbort = () => {
-            clearTimeout(id);
-            reject(new DOMException("Abortado", "AbortError"));
-          };
-          signal?.addEventListener("abort", onAbort, { once: true });
-        });
-
-      if (settleMs > 0) await waitMs(settleMs);
-
-      const acc = accumulator || this.createCaptureAccumulator({
-        silenceThresholdDb,
-        frameGateDb,
-        minActiveFrames,
-      });
-
-      const t0 = performance.now();
-      const stepMs = 40;
-
-      while (performance.now() - t0 < durationMs) {
-        if (signal?.aborted) throw new DOMException("Abortado", "AbortError");
-        acc.pushFrame(store.audioReal.metrics);
-        if (onProgress) {
-          onProgress(clamp((performance.now() - t0) / durationMs, 0, 1));
-        }
-        await waitMs(stepMs);
+      for (const an of analysers) {
+        an.smoothingTimeConstant = 0.0;
       }
-
-      if (onProgress) onProgress(1);
-      return acc.finalize();
+      // Una lectura con smoothingTimeConstant = 0 descarta 100% la memoria espectral de la pista previa
+      this.analyserL?.getFloatFrequencyData(this._bufFreqL);
+      this.analyserR?.getFloatFrequencyData(this._bufFreqR);
+      this.analyserM?.getFloatFrequencyData(this._bufFreqM);
+      this.analyserS?.getFloatFrequencyData(this._bufFreqS);
+      this.analyserL?.getFloatTimeDomainData(this._bufTimeL);
+      this.analyserR?.getFloatTimeDomainData(this._bufTimeR);
+      this.kAnalyserL?.getFloatTimeDomainData(this._bufTimeKL);
+      this.kAnalyserR?.getFloatTimeDomainData(this._bufTimeKR);
     } finally {
-      this._activeCaptures = Math.max(0, this._activeCaptures - 1);
+      const target = typeof smoothing === "number" ? clamp(smoothing, 0, 0.95) : null;
+      analysers.forEach((an, idx) => {
+        an.smoothingTimeConstant = target !== null ? target : prevSmoothings[idx];
+      });
     }
   }
 
@@ -1757,6 +1728,88 @@ class AudioAnalyzerService {
     }
 
     return report;
+  }
+
+  async captureAverageProfile({
+    durationMs = 2000,
+    settleMs = 0,
+    flushBuffers = null,
+    silenceThresholdDb = -58,
+    frameGateDb = null,
+    minActiveFrames = 3,
+    accumulator = null,
+    onProgress = null,
+    signal = null,
+  } = {}) {
+    if (!this.isConnected()) {
+      return { ok: false, silent: true, reason: "Audio Real desconectado" };
+    }
+
+    const shouldFlush = flushBuffers === null ? settleMs > 0 : Boolean(flushBuffers);
+    const analysers = [this.analyserL, this.analyserR, this.analyserM, this.analyserS].filter(Boolean);
+    const savedSmoothings = analysers.map((an) => an.smoothingTimeConstant);
+
+    this._activeCaptures += 1;
+    try {
+      const waitMs = (ms) =>
+        new Promise((resolve, reject) => {
+          if (signal?.aborted) return reject(new DOMException("Abortado", "AbortError"));
+          const id = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, ms);
+          const onAbort = () => {
+            clearTimeout(id);
+            reject(new DOMException("Abortado", "AbortError"));
+          };
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+
+      if (settleMs > 0) await waitMs(settleMs);
+
+      if (shouldFlush) {
+        // Limpia por completo el historial FFT/M-S/LUFS y usa smoothing bajo durante la captura
+        this.flushAnalysisBuffers({ smoothing: 0.22 });
+        await waitMs(45);
+        const nowFlush = performance.now();
+        this._lastTickAt = nowFlush;
+        this._analyzeFrame(nowFlush);
+      }
+
+      const acc = accumulator || this.createCaptureAccumulator({
+        silenceThresholdDb,
+        frameGateDb,
+        minActiveFrames,
+      });
+
+      const t0 = performance.now();
+      const stepMs = 40;
+
+      while (performance.now() - t0 < durationMs) {
+        if (signal?.aborted) throw new DOMException("Abortado", "AbortError");
+        const now = performance.now();
+        // Garantiza frames frescos aunque Ableton esté en foco y el navegador throttle rAF
+        if (now - this._lastTickAt >= 35) {
+          this._lastTickAt = now;
+          this._analyzeFrame(now);
+        }
+        acc.pushFrame(store.audioReal.metrics);
+        if (onProgress) {
+          onProgress(clamp((now - t0) / durationMs, 0, 1));
+        }
+        await waitMs(stepMs);
+      }
+
+      if (onProgress) onProgress(1);
+      return acc.finalize();
+    } finally {
+      this._activeCaptures = Math.max(0, this._activeCaptures - 1);
+      if (this._activeCaptures === 0 && shouldFlush) {
+        analysers.forEach((an, idx) => {
+          an.smoothingTimeConstant = savedSmoothings[idx] ?? 0.72;
+        });
+      }
+    }
   }
 }
 

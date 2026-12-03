@@ -96,6 +96,24 @@ export class HudUI {
       this.btnMasterMeter.prepend(this.hudLiveBadge);
     }
 
+    this.btnMasterMono = document.getElementById("btn-master-mono");
+    if (!this.btnMasterMono && this.btnMasterMeter?.parentElement) {
+      this.btnMasterMono = document.createElement("button");
+      this.btnMasterMono.type = "button";
+      this.btnMasterMono.id = "btn-master-mono";
+      this.btnMasterMono.className = "mini-btn mono-check-btn";
+      this.btnMasterMono.textContent = "MONO";
+      this.btnMasterMono.title = "Alternar escucha en Mono (requiere Utility nativo en el Master de Live)";
+      this.btnMasterMeter.parentElement.insertBefore(this.btnMasterMono, this.btnMasterMeter.nextSibling);
+    }
+
+    this.btnMasterMono?.addEventListener("click", async () => {
+      this.btnMasterMono.blur();
+      const res = await abletonService.toggleMasterMono();
+      if (res && !res.ok && res.summary) {
+        this._showMonoToast(res.summary);
+      }
+    });
     // Menú Capas + Freeze
     this.layersDropdown = document.getElementById("layers-dropdown");
     this.btnLayersMenu = document.getElementById("btn-layers-menu");
@@ -383,6 +401,7 @@ export class HudUI {
         this._lastHudAudioAt = now;
         this.updateMasterMeter();
       });
+      store.on("master-mono-changed", () => this.syncMasterMonoUI());
       store.on("busy-state", (info) => this.setBusyState(info?.busy, info?.label));
       store.on("view-mode", () => this.syncViewModeUI());
       store.on("macro-changed", () => this.syncMacroBreadcrumbUI());
@@ -407,6 +426,7 @@ export class HudUI {
     this.syncFlashUI();
     this.syncWindowsMenuUI();
     this.updateMasterMeter();
+    this.syncMasterMonoUI();
   }
   _ensureExtraLayerControls() {
     if (!this.layersPopover) return;
@@ -798,5 +818,35 @@ export class HudUI {
     const hidden = document.body.classList.toggle("sidebar-hidden");
     this.btnToggleSidebar.classList.toggle("active", hidden);
     window.dispatchEvent(new Event("resize"));
+  }
+
+  syncMasterMonoUI() {
+    if (!this.btnMasterMono) return;
+    const mm = store.masterMono || {};
+    const connected = Boolean(mm.connected);
+    const active = Boolean(mm.active);
+
+    this.btnMasterMono.classList.toggle("mono-on", active);
+    this.btnMasterMono.classList.toggle("mono-unlinked", !connected);
+    this.btnMasterMono.textContent = active ? "MONO ON" : "MONO";
+    this.btnMasterMono.title = connected
+      ? active
+        ? `Escucha en MONO activa (${mm.deviceName || "Utility"} en Master) · Clic para volver a Estéreo`
+        : `MONO Check (${mm.deviceName || "Utility"} en Master) · Clic para escuchar en Mono`
+      : "MONO Check: agregá un Utility nativo en el Master de Ableton y tocá ↻";
+  }
+
+  _showMonoToast(msg) {
+    if (this.busyPill && this.busyLabel) {
+      clearTimeout(this._monoToastTimer);
+      this.busyLabel.textContent = msg;
+      const sp = this.busyPill.querySelector(".owls-spinner");
+      if (sp) sp.style.display = "none";
+      this.busyPill.classList.remove("hidden");
+      this._monoToastTimer = setTimeout(() => {
+        this.busyPill?.classList.add("hidden");
+        if (sp) sp.style.display = "";
+      }, 4200);
+    }
   }
 };

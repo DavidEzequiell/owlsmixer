@@ -219,49 +219,82 @@ export const DYNAMICS_ADAPTERS = [
   {
     id: "ableton_compressor",
     label: "Compressor",
-    matchDevice: (name) => name === "compressor" || (name.includes("compressor") && !name.includes("glue") && !name.includes("multiband")),
-    sidechainNames: ["s/c on", "sidechain", "s/c listen", "external"],
+    controllable: true,
+    matchDevice: (name) =>
+      name === "compressor" ||
+      (name.includes("compressor") && !name.includes("glue") && !name.includes("multiband")),
+    sidechainNames: ["s/c on", "sidechain"],
+    scGainNames: ["s/c gain", "sidechain gain"],
+    scMixNames: ["s/c mix", "sidechain mix"],
     thresholdNames: ["threshold"],
     ratioNames: ["ratio"],
     gainNames: ["output gain", "gain"],
+    dryWetNames: ["dry/wet"],
   },
   {
     id: "ableton_glue_comp",
     label: "Glue Compressor",
+    controllable: true,
     matchDevice: (name) => name.includes("glue compressor"),
-    sidechainNames: ["s/c on", "sidechain", "external"],
+    sidechainNames: ["s/c on", "sidechain"],
+    scGainNames: ["s/c gain", "sidechain gain"],
+    scMixNames: ["s/c mix", "sidechain mix"],
     thresholdNames: ["threshold"],
     ratioNames: ["ratio"],
     gainNames: ["makeup", "output gain"],
-  },
-  {
-    id: "fabfilter_pro_c",
-    label: "FabFilter Pro-C",
-    matchDevice: (name) => name.includes("pro-c") || name.includes("pro c"),
-    sidechainNames: ["side chain", "sidechain", "ext"],
-    thresholdNames: ["threshold"],
-    ratioNames: ["ratio"],
-    gainNames: ["output level", "gain"],
+    dryWetNames: ["dry/wet"],
   },
   {
     id: "ableton_multiband",
-    label: "Multiband Dynamics",
+    label: "Multiband Dynamics (manual)",
+    controllable: false,
     matchDevice: (name) => name.includes("multiband"),
     sidechainNames: [],
+    scGainNames: [],
+    scMixNames: [],
     thresholdNames: [],
     ratioNames: [],
-    gainNames: ["output"],
+    gainNames: [],
+    dryWetNames: [],
   },
   {
-    id: "generic_limiter",
-    label: "Limiter",
-    matchDevice: (name) => name.includes("limiter") || name.includes("pro-l"),
+    id: "ableton_limiter",
+    label: "Limiter (manual)",
+    controllable: false,
+    matchDevice: (name) => name === "limiter" || name.includes("ableton limiter"),
     sidechainNames: [],
-    thresholdNames: ["ceiling", "gain"],
+    scGainNames: [],
+    scMixNames: [],
+    thresholdNames: [],
     ratioNames: [],
-    gainNames: ["gain"],
+    gainNames: [],
+    dryWetNames: [],
   },
 ];
+// Convierte Threshold real de Live en "Fijar plano Z / Compresión" (0 = abierto/sin comprimir .. 1 = máxima compresión)
+export function dynamicsThresholdToComp01(param, rawVal) {
+  if (!param) return 0;
+  const norm = paramToNorm(param, Number(rawVal) || 0);
+  return Math.max(0, Math.min(1, 1 - norm));
+}
+
+export function comp01ToDynamicsThreshold(param, comp01) {
+  if (!param) return 0;
+  const c = Math.max(0, Math.min(1, Number(comp01) || 0));
+  return normToParam(param, 1 - c);
+}
+
+export function formatDynamicsThreshold(adapterId, param, rawVal) {
+  if (!param || !Number.isFinite(Number(rawVal))) return "--";
+  const min = param._bounds?.min ?? 0;
+  const max = param._bounds?.max ?? 1;
+  if (max - min > 5) {
+    // Glue Compressor expone dB directos (-40..0 dB)
+    return `${Number(rawVal).toFixed(1)} dB`;
+  }
+  const compPct = Math.round(dynamicsThresholdToComp01(param, rawVal) * 100);
+  return `${compPct}%`;
+}
 
 export function createDefaultEqBands(count = 8) {
   const defaultFreqs = [30, 100, 250, 800, 2000, 5000, 10000, 16000];
@@ -396,8 +429,7 @@ export async function findTrackEqDevice(track, cachedDevices = null) {
   return null;
 }
 
-// Detección rápida de Compresor / Dinámica / Sidechain para badges en la lista de pistas
-// Detección rápida de Compresor / Dinámica / Sidechain para badges y Ducking
+// Detección rápida de Compresor nativo / Sidechain para badges, Ducking y control de Plano Z
 export async function findTrackDynamicsDevice(track, cachedDevices = null) {
   if (!track) return null;
   let devices = cachedDevices;
@@ -415,8 +447,9 @@ export async function findTrackDynamicsDevice(track, cachedDevices = null) {
     const adapter = DYNAMICS_ADAPTERS.find((a) => a.matchDevice(lowerName));
     if (!adapter) continue;
 
+    const controllable = Boolean(adapter.controllable);
     let hasSidechain = false;
-    if (adapter.sidechainNames?.length) {
+    if (controllable && adapter.sidechainNames?.length) {
       try {
         const params = await dev.get("parameters");
         const scParam = findParamByNames(params, adapter.sidechainNames);
@@ -432,16 +465,17 @@ export async function findTrackDynamicsDevice(track, cachedDevices = null) {
       deviceName: rawName,
       adapter,
       adapterName: adapter.label,
+      controllable,
       hasSidechain,
-      canDuck: Boolean(adapter.thresholdNames?.length),
+      canDuck: controllable && Boolean(adapter.thresholdNames?.length),
     };
   }
   return null;
 }
 
-// Binding on-demand de Compressor/Dinámica para aplicar Ducking desde Priorizar
+// Binding on-demand de Compressor / Glue Compressor nativo de Ableton
 export async function bindDynamicsDevice(device, adapter) {
-  if (!device || !adapter) return null;
+  if (!device || !adapter || !adapter.controllable) return null;
   let params = [];
   try {
     params = await device.get("parameters");
@@ -449,11 +483,14 @@ export async function bindDynamicsDevice(device, adapter) {
     return null;
   }
 
-  const [thresholdParam, ratioParam, gainParam, sidechainParam] = await Promise.all([
+  const [thresholdParam, ratioParam, gainParam, sidechainParam, scGainParam, scMixParam, dryWetParam] = await Promise.all([
     hydrateParamBounds(findParamByNames(params, adapter.thresholdNames)),
     hydrateParamBounds(findParamByNames(params, adapter.ratioNames)),
     hydrateParamBounds(findParamByNames(params, adapter.gainNames)),
     hydrateParamBounds(findParamByNames(params, adapter.sidechainNames)),
+    hydrateParamBounds(findParamByNames(params, adapter.scGainNames)),
+    hydrateParamBounds(findParamByNames(params, adapter.scMixNames)),
+    hydrateParamBounds(findParamByNames(params, adapter.dryWetNames)),
   ]);
 
   return {
@@ -463,8 +500,11 @@ export async function bindDynamicsDevice(device, adapter) {
     ratioParam,
     gainParam,
     sidechainParam,
+    scGainParam,
+    scMixParam,
+    dryWetParam,
   };
-}
+} 
 
 // Binding completo on-demand (paralelo para máxima velocidad)
 // Binding completo on-demand (paralelo para máxima velocidad)
@@ -517,5 +557,68 @@ export async function bindEqDevice(device, adapter) {
     scaleParam,
     bands,
     controllableCount,
+  };
+  
+}
+
+// =========================================================================
+// ABLETON UTILITY NATIVO (Stereo Width por pista & MONO Check en Master)
+// =========================================================================
+export async function findTrackUtilityDevice(track, cachedDevices = null) {
+  if (!track) return null;
+  let devices = cachedDevices;
+  if (!devices) {
+    try {
+      devices = await track.get("devices");
+    } catch {
+      return null;
+    }
+  }
+
+  for (const dev of devices) {
+    const rawName = (dev.raw?.name || "").trim();
+    const lowerName = rawName.toLowerCase();
+    if (lowerName === "utility" || /\butility\b/.test(lowerName)) {
+      return { device: dev, deviceName: rawName };
+    }
+  }
+  return null;
+}
+
+export async function bindUtilityDevice(device) {
+  if (!device) return null;
+  let params = [];
+  try {
+    params = await device.get("parameters");
+  } catch {
+    return null;
+  }
+
+  // Match estricto para "Mono" (nunca confundir con "Bass Mono")
+  const monoParam =
+    params.find((p) => (p.raw?.name || "").toLowerCase().trim() === "mono") || null;
+
+  const widthParam =
+    params.find((p) => {
+      const n = (p.raw?.name || "").toLowerCase().trim();
+      return n === "stereo width" || n === "width";
+    }) ||
+    params.find((p) => (p.raw?.name || "").toLowerCase().includes("width")) ||
+    null;
+
+  const gainParam =
+    params.find((p) => (p.raw?.name || "").toLowerCase().trim() === "gain") || null;
+
+  const [hMono, hWidth, hGain] = await Promise.all([
+    hydrateParamBounds(monoParam),
+    hydrateParamBounds(widthParam),
+    hydrateParamBounds(gainParam),
+  ]);
+
+  return {
+    device,
+    monoParam: hMono,
+    widthParam: hWidth,
+    gainParam: hGain,
   };
 }

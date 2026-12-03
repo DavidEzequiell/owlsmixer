@@ -3089,3 +3089,407 @@ body[data-skin="youtube_2010s"] .autoscan-progress-wrap {
   background: #ffffff;
   color: #111111;
 }
+
+/* =========================================================================
+   v0.0.96 TANDA 3: BADGE ⚡Auto, BANNER AUTOMATIZACIÓN & ACCIONES EN LOTE
+   ========================================================================= */
+.auto-badge {
+  flex-shrink: 0;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  white-space: nowrap;
+}
+
+.insp-auto-banner {
+  margin-bottom: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.batch-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+.batch-actions-row .mini-btn {
+  flex: 1;
+  min-width: 90px;
+}
+
+.scene-row.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--bg-card-selected) 85%, transparent);
+}
+.timeline-marker.active {
+  background: #fde047;
+  width: 3px;
+}
+
+body[data-skin="gibson_90s"] .auto-badge,
+body[data-skin="macintosh_classic"] .auto-badge,
+body[data-skin="youtube_2010s"] .auto-badge,
+body[data-skin="gibson_90s"] .insp-auto-banner,
+body[data-skin="macintosh_classic"] .insp-auto-banner,
+body[data-skin="youtube_2010s"] .insp-auto-banner {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #b45309;
+}
+/* =========================================================================
+   v0.0.96 TANDA 4: MONO CHECK, MINI-RTA INSPECTOR, ALERTAS & DIAGNÓSTICO REF
+   ========================================================================= */
+.mono-check-btn {
+  font-size: 10px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.05em;
+  padding: 4px 8px !important;
+  border-radius: 7px;
+}
+.mono-check-btn.mono-on {
+  background: rgba(239, 68, 68, 0.28) !important;
+  border-color: var(--danger) !important;
+  color: #fecaca !important;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.35);
+}
+.mono-check-btn.mono-unlinked {
+  opacity: 0.65;
+}
+
+.insp-mini-rta {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+  margin-top: 6px;
+  padding: 5px 4px 3px;
+  border-radius: 5px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+}
+.insp-rta-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.insp-rta-track {
+  width: 100%;
+  max-width: 22px;
+  height: 30px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.14);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+.insp-rta-fill {
+  width: 100%;
+  height: 0%;
+  border-radius: 2px 2px 0 0;
+  opacity: 0.9;
+}
+.insp-rta-lbl {
+  font-size: 8px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.insp-track-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.insp-alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.insp-alert-row.is-danger {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.52);
+}
+.insp-alert-row .mini-btn {
+  flex-shrink: 0;
+  font-size: 9.5px !important;
+  padding: 2px 6px !important;
+}
+
+.ref-diag-actions {
+  margin-top: 4px;
+}
+.ref-diag-box {
+  margin-top: 5px;
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--bg-app);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ref-diag-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.ref-diag-card {
+  padding: 5px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ref-diag-card.is-excess { border-left: 3px solid #ef4444; }
+.ref-diag-card.is-deficit { border-left: 3px solid #38bdf8; }
+.ref-diag-line { font-size: 10.5px; color: var(--text-main); }
+.ref-diag-sub { font-size: 9.5px; color: var(--text-muted); }
+.ref-diag-culprits { display: flex; flex-direction: column; gap: 3px; }
+.ref-culprit-row { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+.ref-culprit-name {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 10px;
+  color: var(--text-main);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.ref-culprit-name:hover { color: var(--accent); text-decoration: underline; }
+.ref-culprit-act {
+  flex-shrink: 0;
+  font-size: 9.5px !important;
+  padding: 2px 6px !important;
+}
+
+body[data-skin="gibson_90s"] .insp-mini-rta,
+body[data-skin="macintosh_classic"] .insp-mini-rta,
+body[data-skin="youtube_2010s"] .insp-mini-rta,
+body[data-skin="gibson_90s"] .ref-diag-box,
+body[data-skin="macintosh_classic"] .ref-diag-box,
+body[data-skin="youtube_2010s"] .ref-diag-box {
+  background: #ffffff;
+  color: #111111;
+}
+body[data-skin="gibson_90s"] .insp-alert-row,
+body[data-skin="macintosh_classic"] .insp-alert-row,
+body[data-skin="youtube_2010s"] .insp-alert-row {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #b45309;
+}
+body[data-skin="gibson_90s"] .insp-alert-row.is-danger,
+body[data-skin="macintosh_classic"] .insp-alert-row.is-danger,
+body[data-skin="youtube_2010s"] .insp-alert-row.is-danger {
+  background: #fee2e2;
+  color: #991b1b;
+  border-color: #b91c1c;
+}
+
+/* =========================================================================
+   v0.0.96 TANDA 5: DINÁMICA NATIVA (PLANO Z) & ESTABILIDAD CREST FACTOR
+   ========================================================================= */
+.insp-dynamics-box {
+  margin-top: 7px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-card) 75%, transparent);
+  border: 1px solid var(--border);
+}
+.insp-dyn-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.insp-dyn-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crest-pill {
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  background: var(--bg-app);
+  font-variant-numeric: tabular-nums;
+}
+.crest-pill.is-tight {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.14);
+}
+.crest-pill.is-balanced {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.14);
+}
+.crest-pill.is-dynamic {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.15);
+}
+.insp-dyn-note {
+  margin-top: 4px;
+  font-size: 9.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+body[data-skin="gibson_90s"] .crest-pill.is-tight,
+body[data-skin="macintosh_classic"] .crest-pill.is-tight,
+body[data-skin="youtube_2010s"] .crest-pill.is-tight {
+  background: #dcfce7;
+  color: #166534;
+  border-color: #15803d;
+}
+body[data-skin="gibson_90s"] .crest-pill.is-balanced,
+body[data-skin="macintosh_classic"] .crest-pill.is-balanced,
+body[data-skin="youtube_2010s"] .crest-pill.is-balanced {
+  background: #e0f2fe;
+  color: #075985;
+  border-color: #0284c7;
+}
+body[data-skin="gibson_90s"] .crest-pill.is-dynamic,
+body[data-skin="macintosh_classic"] .crest-pill.is-dynamic,
+body[data-skin="youtube_2010s"] .crest-pill.is-dynamic {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #b45309;
+}
+/* =========================================================================
+   SKIN 6: "UBUNTU DESKTOP (YARU DARK / AUBERGINE)"
+   ========================================================================= */
+body[data-skin="ubuntu_yaru"] {
+  --font-ui: "Ubuntu", "Cantarell", "Inter", system-ui, -apple-system, sans-serif;
+}
+
+body[data-skin="ubuntu_yaru"] #sidebar {
+  background: #242424;
+  border-left: 1px solid #161616;
+}
+
+body[data-skin="ubuntu_yaru"] .toolbar-pill,
+body[data-skin="ubuntu_yaru"] .render-dock,
+body[data-skin="ubuntu_yaru"] .floating-window,
+body[data-skin="ubuntu_yaru"] .modal-card,
+body[data-skin="ubuntu_yaru"] .dock-popover,
+body[data-skin="ubuntu_yaru"] .top-popover,
+body[data-skin="ubuntu_yaru"] .color-popover,
+body[data-skin="ubuntu_yaru"] .start-card {
+  background: rgba(34, 34, 34, 0.96);
+  border: 1px solid #444444;
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(8px);
+}
+
+body[data-skin="ubuntu_yaru"] .floating-header,
+body[data-skin="ubuntu_yaru"] .modal-header {
+  background: linear-gradient(180deg, #2f2f2f 0%, #242424 100%);
+  border-bottom: 2px solid #e95420;
+  color: #f7f7f7;
+}
+
+body[data-skin="ubuntu_yaru"] .panel-title {
+  background: #2d2d2d;
+  color: #d6d1cb;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border-left: 3px solid #e95420;
+}
+
+body[data-skin="ubuntu_yaru"] .pref-category-title {
+  color: #e95420;
+}
+
+body[data-skin="ubuntu_yaru"] button.primary,
+body[data-skin="ubuntu_yaru"] .segmented button.active,
+body[data-skin="ubuntu_yaru"] button.btn-toggle.active,
+body[data-skin="ubuntu_yaru"] button.active-toggle,
+body[data-skin="ubuntu_yaru"] .track-filter-chip.active {
+  background: #e95420;
+  border-color: #f37345;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+body[data-skin="ubuntu_yaru"] button.primary-soft,
+body[data-skin="ubuntu_yaru"] .carve-btn.suggested {
+  background: rgba(233, 84, 32, 0.18);
+  border-color: #e95420;
+  color: #ffd5c2;
+}
+
+body[data-skin="ubuntu_yaru"] .group-header {
+  background: linear-gradient(90deg, rgba(119, 33, 111, 0.34), rgba(48, 48, 48, 0.92));
+  border-color: #77216f;
+  border-radius: 6px;
+}
+
+body[data-skin="ubuntu_yaru"] .track-item {
+  border-radius: 6px;
+}
+body[data-skin="ubuntu_yaru"] .track-item.selected,
+body[data-skin="ubuntu_yaru"] .group-bus-header.selected {
+  background: rgba(119, 33, 111, 0.42);
+  border-color: #e95420;
+}
+
+body[data-skin="ubuntu_yaru"] .pill-info,
+body[data-skin="ubuntu_yaru"] .pdf-link-btn,
+body[data-skin="ubuntu_yaru"] .start-pill {
+  background: rgba(119, 33, 111, 0.28);
+  border-color: #9c4191;
+  color: #f5d0fe;
+}
+
+body[data-skin="ubuntu_yaru"] .eq-tip,
+body[data-skin="ubuntu_yaru"] .book-quote,
+body[data-skin="ubuntu_yaru"] .about-hero,
+body[data-skin="ubuntu_yaru"] .welcome-callout {
+  border-left-color: #e95420;
+}
+
+body[data-skin="ubuntu_yaru"] input[type="range"],
+body[data-skin="ubuntu_yaru"] .track-chk,
+body[data-skin="ubuntu_yaru"] .layer-toggle-item input {
+  accent-color: #e95420;
+}

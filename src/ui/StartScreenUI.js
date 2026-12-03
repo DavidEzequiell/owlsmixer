@@ -161,7 +161,6 @@ export class StartScreenUI {
           <img
             id="start-hero-photo"
             class="start-hero-photo hidden"
-            src="./assets/david_gibson.jpg"
             alt="Homenaje a David Gibson — The Art of Mixing"
           />
           <div id="start-hero-fallback" class="start-hero-fallback">${HERO_SVG}</div>

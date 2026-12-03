@@ -113,6 +113,12 @@ export class SidebarUI {
       this.renderTrackList();
     });
     store.on("autoscan-state", () => this.syncAutoScanInspectorUI());
+    store.on("track-automation-changed", () => {
+      this.renderTrackList();
+      this.updateInspector();
+    });
+
+    this.initSidebarRightClickDeselect();
   }
 
   _normalizeSearch(str) {
@@ -199,6 +205,136 @@ export class SidebarUI {
         saveOrder();
       });
     });
+  }
+
+  initSidebarRightClickDeselect() {
+    if (!this.sidebarEl) return;
+    this.sidebarEl.addEventListener("contextmenu", (e) => {
+      // No interferir con inputs, selects ni el color picker de swatches
+      if (e.target?.closest?.("input, textarea, select, .track-swatch-btn")) return;
+      e.preventDefault();
+      if (store.selectedIds.size > 0) {
+        store.setSelection([]);
+      }
+    });
+  }
+
+  _formatAutomationSummary(item) {
+    const a = item?.automation;
+    if (!a?.anyActive) return "";
+    const parts = [];
+    if (a.vol) parts.push("Volumen");
+    if (a.pan) parts.push("Paneo");
+    if (a.sendA) parts.push("Send A");
+    return parts.join(", ");
+  }
+
+  _getGroupSiblingMuteContext(selectedTracks) {
+    const nonGroups = (selectedTracks || []).filter((t) => !t.isGroup);
+    if (nonGroups.length === 0) return null;
+
+    const selIds = new Set(nonGroups.map((t) => t.id));
+
+    // Buscar si toda la selección comparte un mismo Grupo Virtual o un mismo Bus de Ableton
+    const vgIds = new Set(nonGroups.map((t) => t.vGroupId).filter(Boolean));
+    if (vgIds.size === 1) {
+      const vgId = Array.from(vgIds)[0];
+      const vg = store.virtualGroups.find((g) => g.id === vgId);
+      const others = store.tracks.filter(
+        (t) => !t.isGroup && t.vGroupId === vgId && !selIds.has(t.id) && !this._isTrackHiddenAsEmpty(t)
+      );
+      if (vg && others.length > 0) {
+        return { groupName: vg.name, others };
+      }
+    }
+
+    const busIds = new Set(nonGroups.map((t) => t.groupId).filter(Boolean));
+    if (busIds.size === 1) {
+      const busId = Array.from(busIds)[0];
+      const bus = store.getTrackById(busId);
+      const others = store.tracks.filter(
+        (t) => !t.isGroup && t.groupId === busId && !selIds.has(t.id) && !this._isTrackHiddenAsEmpty(t)
+      );
+      if (bus && others.length > 0) {
+        return { groupName: bus.name, others };
+      }
+    }
+
+    return null;
+  }
+
+  _ensureBatchSelectionBar() {
+    if (this.inspMulti && !document.getElementById("insp-multi-batch-bar")) {
+      const bar = document.createElement("div");
+      bar.id = "insp-multi-batch-bar";
+      bar.className = "batch-actions-row";
+      bar.innerHTML = `
+        <button type="button" id="btn-batch-mute" class="mini-btn" title="Mutear / desmutear toda la selección en lote">🔇 Mute sel.</button>
+        <button type="button" id="btn-batch-solo" class="mini-btn" title="Solear / desolear toda la selección en lote">🎧 Solo sel.</button>
+        <button type="button" id="btn-batch-mute-others" class="mini-btn hidden" title="Mutear el resto de las pistas del mismo grupo">🔇 Otras del grupo</button>
+      `;
+      this.inspMulti.appendChild(bar);
+      this.btnBatchMute = bar.querySelector("#btn-batch-mute");
+      this.btnBatchSolo = bar.querySelector("#btn-batch-solo");
+      this.btnBatchMuteOthers = bar.querySelector("#btn-batch-mute-others");
+
+      this.btnBatchMute.addEventListener("click", async () => {
+        this.btnBatchMute.blur();
+        const sel = store.getSelectedTracks();
+        if (sel.length === 0) return;
+        const allMuted = sel.every((t) => Boolean(t.mute));
+        await abletonService.setBatchMute(sel, !allMuted, true);
+        this.updateInspector();
+      });
+
+      this.btnBatchSolo.addEventListener("click", async () => {
+        this.btnBatchSolo.blur();
+        const sel = store.getSelectedTracks();
+        if (sel.length === 0) return;
+        const allSoloed = sel.every((t) => Boolean(t.solo));
+        await abletonService.setBatchSolo(sel, !allSoloed, true);
+        this.updateInspector();
+      });
+
+      this.btnBatchMuteOthers.addEventListener("click", async () => {
+        this.btnBatchMuteOthers.blur();
+        const ctx = this._getGroupSiblingMuteContext(store.getSelectedTracks());
+        if (!ctx) return;
+        const allOthersMuted = ctx.others.every((t) => Boolean(t.mute));
+        await abletonService.setBatchMute(ctx.others, !allOthersMuted, true);
+        this.updateInspector();
+      });
+    }
+
+    if (this.inspSingle && !document.getElementById("btn-single-mute-others")) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = "btn-single-mute-others";
+      btn.className = "mini-btn hidden";
+      btn.style.cssText = "width:100%;margin-top:6px;";
+      btn.addEventListener("click", async () => {
+        btn.blur();
+        const ctx = this._getGroupSiblingMuteContext(store.getSelectedTracks());
+        if (!ctx) return;
+        const allOthersMuted = ctx.others.every((t) => Boolean(t.mute));
+        await abletonService.setBatchMute(ctx.others, !allOthersMuted, true);
+        this.updateInspector();
+      });
+      if (this.eqTipBox && this.eqTipBox.parentElement === this.inspSingle) {
+        this.inspSingle.insertBefore(btn, this.eqTipBox);
+      } else {
+        this.inspSingle.appendChild(btn);
+      }
+      this.btnSingleMuteOthers = btn;
+    }
+
+    if (this.inspSingle && !document.getElementById("insp-auto-banner")) {
+      const banner = document.createElement("div");
+      banner.id = "insp-auto-banner";
+      banner.className = "insp-auto-banner hidden";
+      this.inspSingle.prepend(banner);
+      this.inspAutoBanner = banner;
+    }
   }
 
   initTrackSearchUI() {
@@ -703,8 +839,9 @@ export class SidebarUI {
       }
       this.onTrackVisualChanged();
     });
-
+    
     this._initInspectorSpectralScanUI();
+    this._initInspectorDynamicsUI();
   }
 
 
@@ -935,6 +1072,8 @@ export class SidebarUI {
           <span id="insp-measured-meta" class="measured-meta-line"></span>
           <button type="button" id="btn-clear-measured" class="icon-btn hidden" title="Borrar medición real y volver a estimación por rol">✕</button>
         </div>
+        <div id="insp-mini-rta" class="insp-mini-rta hidden" aria-label="Mini-RTA medido de 7 bandas"></div>
+        <div id="insp-track-alerts" class="insp-track-alerts hidden"></div>
         <div class="row" style="margin-top:5px;margin-bottom:0;">
           <button type="button" id="btn-scan-track" class="mini-btn" title="Solea brevemente esta pista y mide su frecuencia, dispersión, ancho M/S y Crest reales">
             🎙 Escanear Pista
@@ -954,6 +1093,8 @@ export class SidebarUI {
       this.btnClearMeasured = box.querySelector("#btn-clear-measured");
       this.btnScanTrack = box.querySelector("#btn-scan-track");
       this.inspScanFeedback = box.querySelector("#insp-scan-feedback");
+      this.inspMiniRta = box.querySelector("#insp-mini-rta");
+      this.inspTrackAlerts = box.querySelector("#insp-track-alerts");
 
       this.btnClearMeasured.addEventListener("click", () => {
         this.btnClearMeasured.blur();
@@ -1026,6 +1167,281 @@ export class SidebarUI {
     }, 4800);
   }
 
+  _renderInspectorMiniRta(item) {
+    if (!this.inspMiniRta) return;
+    const mp = item?.measuredProfile;
+    if (!mp || !Array.isArray(mp.bands) || mp.bands.length < 7) {
+      this.inspMiniRta.classList.add("hidden");
+      this.inspMiniRta.innerHTML = "";
+      return;
+    }
+
+    const meta = [
+      { short: "SUB", label: "Sub (20–60 Hz)", color: "#ef4444" },
+      { short: "BAS", label: "Graves (60–250 Hz)", color: "#f97316" },
+      { short: "LMD", label: "Med-Graves (250–500 Hz)", color: "#f59e0b" },
+      { short: "MID", label: "Medios (500–2k Hz)", color: "#22c55e" },
+      { short: "PRS", label: "Presencia (2k–4k Hz)", color: "#06b6d4" },
+      { short: "BRI", label: "Brillo (4k–8k Hz)", color: "#3b82f6" },
+      { short: "AIR", label: "Aire (8k–20k Hz)", color: "#a855f7" },
+    ];
+
+    let maxDb = -Infinity;
+    for (let i = 0; i < 7; i++) {
+      const d = mp.bands[i]?.db;
+      if (Number.isFinite(d) && d > maxDb) maxDb = d;
+    }
+
+    this.inspMiniRta.innerHTML = "";
+    for (let i = 0; i < 7; i++) {
+      const b = mp.bands[i] || {};
+      const m = meta[i];
+      const db = Number.isFinite(b.db) ? b.db : -100;
+      const rel = Number.isFinite(maxDb) && db > -90 ? clamp((db - (maxDb - 36)) / 36, 0, 1) : 0;
+      const pct = db > -85 ? Math.max(6, Math.round(rel * 100)) : 0;
+
+      const col = document.createElement("div");
+      col.className = "insp-rta-col";
+      const hzTxt = Number.isFinite(b.peakHz) ? ` · pico ~${formatFreq(b.peakHz)}` : "";
+      const wTxt = Number.isFinite(b.width) ? ` · M/S ${Math.round(b.width * 100)}%` : "";
+      col.title = `${m.label}\nNivel: ${db > -90 ? db.toFixed(1) + " dB" : "-∞"}${hzTxt}${wTxt}`;
+
+      const track = document.createElement("div");
+      track.className = "insp-rta-track";
+      const fill = document.createElement("div");
+      fill.className = "insp-rta-fill";
+      fill.style.height = `${pct}%`;
+      fill.style.background = m.color;
+      track.appendChild(fill);
+
+      const lbl = document.createElement("span");
+      lbl.className = "insp-rta-lbl";
+      lbl.textContent = m.short;
+
+      col.append(track, lbl);
+      this.inspMiniRta.appendChild(col);
+    }
+    this.inspMiniRta.classList.remove("hidden");
+  }
+
+  _renderInspectorTrackAlerts(item) {
+    if (!this.inspTrackAlerts) return;
+    if (!item) {
+      this.inspTrackAlerts.classList.add("hidden");
+      this.inspTrackAlerts.innerHTML = "";
+      return;
+    }
+
+    const ma = store.mixAnalysis || {};
+    const phaseHit = (ma.phaseWarnings || []).find((w) => w.id === item.id);
+    const subHit = (ma.unexpectedSubWarnings || []).find((w) => w.id === item.id);
+    const clipHit = (ma.clippingWarnings || []).find((w) => w.id === item.id);
+
+    this.inspTrackAlerts.innerHTML = "";
+    if (!phaseHit && !subHit && !clipHit) {
+      this.inspTrackAlerts.classList.add("hidden");
+      return;
+    }
+
+    const addRow = (text, btnLabel, onClick, isDanger = false) => {
+      const row = document.createElement("div");
+      row.className = "insp-alert-row" + (isDanger ? " is-danger" : "");
+      const span = document.createElement("span");
+      span.textContent = text;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mini-btn";
+      btn.textContent = btnLabel;
+      btn.disabled = Boolean(item.locked);
+      btn.addEventListener("click", async () => {
+        btn.blur();
+        const res = await onClick();
+        if (res?.summary) this._showInspScanFeedback(res.summary, !res.ok);
+      });
+      row.append(span, btn);
+      this.inspTrackAlerts.appendChild(row);
+    };
+
+    if (clipHit) {
+      addRow(
+        `🔴 Clip (${clipHit.peakDb} dBFS)`,
+        "⬇ −2 dB",
+        () => abletonService.trimTrackClipGain(item, -2.0),
+        true
+      );
+    }
+    if (phaseHit) {
+      addRow(
+        `⚠ Fase mono (corr ${phaseHit.correlation})`,
+        phaseHit.hasUtility ? "↔ Width −25%" : "Requiere Utility",
+        () => abletonService.narrowTrackUtilityWidth(item, 0.25),
+        true
+      );
+    }
+    if (subHit) {
+      addRow(
+        `⚠ Sub inesperado (~${formatFreq(subHit.peakHz)})`,
+        `✂ HPF ${subHit.suggestedHpfHz} Hz`,
+        () => abletonService.applyCleanHpf(item, subHit.suggestedHpfHz),
+        false
+      );
+    }
+
+    this.inspTrackAlerts.classList.remove("hidden");
+  } 
+
+  _initInspectorDynamicsUI() {
+    if (!this.inspSingle || document.getElementById("insp-dynamics-box")) return;
+    const box = document.createElement("div");
+    box.id = "insp-dynamics-box";
+    box.className = "insp-dynamics-box hidden";
+    box.innerHTML = `
+      <div class="insp-dyn-header">
+        <span id="insp-dyn-title" class="insp-dyn-title">Dinámica · Plano Z</span>
+        <span id="insp-crest-pill" class="crest-pill">--</span>
+      </div>
+      <div id="insp-dyn-comp-wrap" class="slider-group" style="margin-top:5px;">
+        <div class="slider-label">
+          <span>Fijar plano Z (Compresión)</span>
+          <span id="val-dyn-comp">--</span>
+        </div>
+        <input type="range" id="sl-dyn-comp" min="0" max="1" step="0.01" value="0" />
+      </div>
+      <div id="insp-dyn-sc-wrap" class="slider-group hidden" style="margin-top:5px;">
+        <div class="slider-label">
+          <span>Sidechain activo en Live</span>
+          <span id="val-dyn-sc">--</span>
+        </div>
+        <input type="range" id="sl-dyn-sc" min="0" max="1" step="0.01" value="0.5" />
+      </div>
+      <div id="insp-dyn-note" class="insp-dyn-note"></div>
+    `;
+
+    if (this.eqTipBox && this.eqTipBox.parentElement === this.inspSingle) {
+      this.inspSingle.insertBefore(box, this.eqTipBox);
+    } else {
+      this.inspSingle.appendChild(box);
+    }
+
+    this.inspDynBox = box;
+    this.inspDynTitle = box.querySelector("#insp-dyn-title");
+    this.inspCrestPill = box.querySelector("#insp-crest-pill");
+    this.inspDynCompWrap = box.querySelector("#insp-dyn-comp-wrap");
+    this.slDynComp = box.querySelector("#sl-dyn-comp");
+    this.valDynComp = box.querySelector("#val-dyn-comp");
+    this.inspDynScWrap = box.querySelector("#insp-dyn-sc-wrap");
+    this.slDynSc = box.querySelector("#sl-dyn-sc");
+    this.valDynSc = box.querySelector("#val-dyn-sc");
+    this.inspDynNote = box.querySelector("#insp-dyn-note");
+
+    this.slDynComp.addEventListener("input", () => {
+      const cur = store.getSelectedTracks()[0];
+      if (!cur || cur.locked) return;
+      const v = parseFloat(this.slDynComp.value);
+      abletonService.setTrackCompression01(cur, v, { immediate: false });
+      this.valDynComp.textContent = cur.dynamics?.thresholdLabel || `${Math.round(v * 100)}%`;
+    });
+    this.slDynComp.addEventListener("change", () => {
+      const cur = store.getSelectedTracks()[0];
+      if (!cur || cur.locked) return;
+      abletonService.setTrackCompression01(cur, parseFloat(this.slDynComp.value), { immediate: true });
+    });
+
+    this.slDynSc.addEventListener("input", () => {
+      const cur = store.getSelectedTracks()[0];
+      if (!cur || cur.locked || !cur.dynamics?.hasSidechain) return;
+      const v = parseFloat(this.slDynSc.value);
+      abletonService.setTrackSidechainAmount(cur, v, { immediate: false });
+      this.valDynSc.textContent = `${Math.round(v * 100)}%`;
+    });
+    this.slDynSc.addEventListener("change", () => {
+      const cur = store.getSelectedTracks()[0];
+      if (!cur || cur.locked || !cur.dynamics?.hasSidechain) return;
+      abletonService.setTrackSidechainAmount(cur, parseFloat(this.slDynSc.value), { immediate: true });
+    });
+  }
+
+  _updateInspectorDynamicsUI(item) {
+    if (!this.inspDynBox) return;
+    if (!item || item.isReference) {
+      this.inspDynBox.classList.add("hidden");
+      return;
+    }
+
+    const dyn = item.dynamics || {};
+    const mp = item.measuredProfile;
+    const hasCrest = Boolean(mp && Number.isFinite(mp.crestDb) && mp.crestDb > 0.1);
+    const hasDevice = Boolean(dyn.hasDevice);
+
+    if (!hasDevice && !hasCrest) {
+      this.inspDynBox.classList.add("hidden");
+      return;
+    }
+
+    this.inspDynBox.classList.remove("hidden");
+
+    // 1. Indicador de estabilidad dinámica en Z por Crest Factor
+    if (hasCrest) {
+      const cr = mp.crestDb;
+      if (cr <= 7.5) {
+        this.inspCrestPill.textContent = `Z Fijo · Crest ${cr.toFixed(1)} dB`;
+        this.inspCrestPill.className = "crest-pill is-tight";
+      } else if (cr <= 13.5) {
+        this.inspCrestPill.textContent = `Z Natural · Crest ${cr.toFixed(1)} dB`;
+        this.inspCrestPill.className = "crest-pill is-balanced";
+      } else {
+        this.inspCrestPill.textContent = `Z Móvil · Crest ${cr.toFixed(1)} dB`;
+        this.inspCrestPill.className = "crest-pill is-dynamic";
+      }
+      this.inspCrestPill.title =
+        "Crest Factor medido (Peak − RMS): valores altos (>13 dB) saltan adelante/atrás en el plano Z; comprimir estabiliza su profundidad.";
+    } else {
+      this.inspCrestPill.textContent = "Sin Crest medido";
+      this.inspCrestPill.className = "crest-pill";
+      this.inspCrestPill.title = "Escaneá esta pista para medir su estabilidad dinámica (Crest Factor).";
+    }
+
+    const isControllable = Boolean(dyn.controllable || (abletonService.isDemoMode() && dyn.canDuck));
+    this.inspDynTitle.textContent = hasDevice
+      ? `Dinámica · ${dyn.adapterName || dyn.deviceName}`
+      : "Dinámica · Sin Compressor";
+
+    // 2. Slider de Threshold / Compresión (solo Compressor / Glue Compressor nativo)
+    this.inspDynCompWrap.classList.toggle("hidden", !isControllable);
+    if (isControllable) {
+      const compVal = Number.isFinite(dyn.comp01) ? clamp(dyn.comp01, 0, 1) : 0;
+      this.slDynComp.disabled = Boolean(item.locked || !dyn.bound);
+      this.slDynComp.value = compVal;
+      this.valDynComp.textContent = dyn.bound
+        ? (dyn.thresholdLabel || `${Math.round(compVal * 100)}%`)
+        : "Leyendo...";
+    }
+
+    // 3. Cantidad Sidechain (solo si S/C On ya está activo en Live)
+    const showScSlider = Boolean(isControllable && dyn.hasSidechain && dyn.canAdjustSc);
+    this.inspDynScWrap.classList.toggle("hidden", !showScSlider);
+    if (showScSlider) {
+      const scVal = Number.isFinite(dyn.scAmount) ? clamp(dyn.scAmount, 0, 1) : 0.5;
+      this.slDynSc.disabled = Boolean(item.locked);
+      this.slDynSc.value = scVal;
+      this.valDynSc.textContent = `${Math.round(scVal * 100)}%`;
+    }
+
+    // 4. Nota clara y honesta (sin prometer ruteo Audio From automático)
+    if (!hasDevice) {
+      this.inspDynNote.textContent =
+        "Agregá Compressor o Glue Compressor nativo en Live (y tocá ↻) para fijar el plano Z desde Owls.";
+    } else if (!isControllable) {
+      this.inspDynNote.textContent =
+        "Dispositivo solo lectura/manual. Para control directo usá Compressor o Glue Compressor nativo de Live.";
+    } else if (dyn.hasSidechain) {
+      this.inspDynNote.textContent =
+        "SC detectado en Live · El origen (Audio From) se configura en Ableton.";
+    } else {
+      this.inspDynNote.textContent =
+        "Sidechain OFF · Si querés ducking, activá Sidechain y elegí Audio From en Live.";
+    }
+  }
   syncAutoScanInspectorUI() {
     const st = store.autoScanState || {};
     const sel = store.getSelectedTracks();
@@ -1060,7 +1476,7 @@ export class SidebarUI {
   updateInspector() {
     const sel = store.getSelectedTracks();
     const unit = store.settings.volUnit;
-
+    this._ensureBatchSelectionBar();
     if (sel.length === 0) {
       this.btnQuickEq.textContent = "⚡ Quick EQ Gibson";
       this.btnQuickEq.classList.remove("applied-flash");
@@ -1094,10 +1510,17 @@ export class SidebarUI {
         this.inspMeasuredMeta.textContent = "";
         this.inspMeasuredMeta.title = "";
       }
+      
       this.btnClearMeasured?.classList.add("hidden");
       this.inspScanFeedback?.classList.add("hidden");
+
+      this.inspAutoBanner?.classList.add("hidden");
+      this.btnSingleMuteOthers?.classList.add("hidden");
       this.syncAutoScanInspectorUI();
       this._syncMacroExpandButton();
+      this._updateInspectorDynamicsUI(null);
+      this._renderInspectorMiniRta(null);
+      this._renderInspectorTrackAlerts(null);
       return;
     }
 
@@ -1216,30 +1639,78 @@ export class SidebarUI {
           this.btnClearMeasured?.classList.add("hidden");
         }
       }
-      this.syncAutoScanInspectorUI();
-      this._syncMacroExpandButton();
-      return;
+      if (this.inspAutoBanner) {
+        const autoSummary = this._formatAutomationSummary(item);
+        if (autoSummary) {
+          this.inspAutoBanner.textContent = `⚡ Automatización activa en Live: ${autoSummary} (protegida en Presets y DRY)`;
+          this.inspAutoBanner.classList.remove("hidden");
+        } else {
+          this.inspAutoBanner.classList.add("hidden");
+        }
+      }
+
+        if (this.btnSingleMuteOthers) {
+          const ctx = this._getGroupSiblingMuteContext(sel);
+          if (ctx) {
+            const allMuted = ctx.others.every((t) => Boolean(t.mute));
+            this.btnSingleMuteOthers.textContent = allMuted
+              ? `🔊 Desmutear otras de "${ctx.groupName}" (${ctx.others.length})`
+              : `🔇 Mutear otras de "${ctx.groupName}" (${ctx.others.length})`;
+            this.btnSingleMuteOthers.classList.remove("hidden");
+          } else {
+            this.btnSingleMuteOthers.classList.add("hidden");
+          }
+        }
+          this._renderInspectorMiniRta(item);
+          this._renderInspectorTrackAlerts(item);
+          this._updateInspectorDynamicsUI(item);
+          this.syncAutoScanInspectorUI();
+          this._syncMacroExpandButton();
+          return;
+        }
+
+        this.quickEqFeedback?.classList.add("hidden");
+        this.inspSingle.classList.add("hidden");
+        this.inspMulti.classList.remove("hidden");
+        this.inspName.textContent = "Conjunto activo";
+        this.inspRoleBadge.textContent = `${sel.length} pistas`;
+
+        if (!this.multiSliderActive) {
+          const avgPan = sel.reduce((a, b) => a + b.pan, 0) / sel.length;
+          const avgVol = sel.reduce((a, b) => a + b.vol, 0) / sel.length;
+          const avgSend = sel.reduce((a, b) => a + b.sendA, 0) / sel.length;
+
+          this.slGrpPan.value = avgPan;
+          this.valGrpPan.textContent = formatPan(avgPan);
+          this.slGrpVol.value = avgVol;
+          this.valGrpVol.textContent = formatVolume(avgVol, unit);
+          this.slGrpSend.value = avgSend;
+          this.valGrpSend.textContent = `${Math.round(avgSend * 100)}%`;
+          this.slGrpSpread.value = 1;
+          this.valGrpSpread.textContent = "100%";
+        }
+        if (this.btnBatchMute) {
+      const allMuted = sel.every((t) => Boolean(t.mute));
+      this.btnBatchMute.textContent = allMuted ? "🔊 Desmutear sel." : "🔇 Mute sel.";
+      this.btnBatchMute.classList.toggle("active-toggle", allMuted);
     }
-
-    this.quickEqFeedback?.classList.add("hidden");
-    this.inspSingle.classList.add("hidden");
-    this.inspMulti.classList.remove("hidden");
-    this.inspName.textContent = "Conjunto activo";
-    this.inspRoleBadge.textContent = `${sel.length} pistas`;
-
-    if (!this.multiSliderActive) {
-      const avgPan = sel.reduce((a, b) => a + b.pan, 0) / sel.length;
-      const avgVol = sel.reduce((a, b) => a + b.vol, 0) / sel.length;
-      const avgSend = sel.reduce((a, b) => a + b.sendA, 0) / sel.length;
-
-      this.slGrpPan.value = avgPan;
-      this.valGrpPan.textContent = formatPan(avgPan);
-      this.slGrpVol.value = avgVol;
-      this.valGrpVol.textContent = formatVolume(avgVol, unit);
-      this.slGrpSend.value = avgSend;
-      this.valGrpSend.textContent = `${Math.round(avgSend * 100)}%`;
-      this.slGrpSpread.value = 1;
-      this.valGrpSpread.textContent = "100%";
+    if (this.btnBatchSolo) {
+      const allSoloed = sel.every((t) => Boolean(t.solo));
+      this.btnBatchSolo.textContent = allSoloed ? "🎧 Quitar Solo" : "🎧 Solo sel.";
+      this.btnBatchSolo.classList.toggle("active-toggle", allSoloed);
+    }
+    if (this.btnBatchMuteOthers) {
+      const ctx = this._getGroupSiblingMuteContext(sel);
+      if (ctx) {
+        const allOthersMuted = ctx.others.every((t) => Boolean(t.mute));
+        this.btnBatchMuteOthers.textContent = allOthersMuted
+          ? `🔊 Desmutear otras (${ctx.others.length})`
+          : `🔇 Mutear otras (${ctx.others.length})`;
+        this.btnBatchMuteOthers.title = `Grupo "${ctx.groupName}"`;
+        this.btnBatchMuteOthers.classList.remove("hidden");
+      } else {
+        this.btnBatchMuteOthers.classList.add("hidden");
+      }
     }
   }
 
@@ -1294,7 +1765,39 @@ export class SidebarUI {
     input.addEventListener("blur", commit);
     input.addEventListener("click", (e) => e.stopPropagation());
   }
+  startInlineRenameVirtualGroup(vg, titleEl) {
+    if (!vg || !titleEl) return;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "rename-input";
+    input.value = vg.name;
+    titleEl.replaceWith(input);
+    input.focus();
+    input.select();
 
+    let done = false;
+    const commit = () => {
+      if (done) return;
+      done = true;
+      const next = input.value.trim();
+      if (next && next !== vg.name) store.renameVirtualGroup(vg.id, next);
+      else this.renderTrackList();
+    };
+    const cancel = () => {
+      if (done) return;
+      done = true;
+      this.renderTrackList();
+    };
+
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") commit();
+      if (e.key === "Escape") cancel();
+    });
+    input.addEventListener("blur", commit);
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("dblclick", (e) => e.stopPropagation());
+  }
   _makeClickableSwatch(item) {
     const sw = document.createElement("span");
     sw.setAttribute("role", "button");
@@ -1315,13 +1818,18 @@ export class SidebarUI {
     return sw;
   }
 
-  buildBusHeaderRow(bus, visibleCount, isCollapsed) {
+  buildBusHeaderRow(bus, visibleCount, isCollapsed, childTracks = []) {
     const header = document.createElement("div");
     header.className =
       "group-header group-bus-header" +
       (store.selectedIds.has(bus.id) ? " selected" : "") +
       (bus.locked ? " is-locked" : "");
     header.dataset.id = bus.id;
+    header.title = "Clic: plegar/desplegar · Doble clic: seleccionar todas las pistas hijas";
+
+    const stopBoth = (el) => {
+      el.addEventListener("dblclick", (e) => e.stopPropagation());
+    };
 
     const arrow = document.createElement("span");
     arrow.className = "collapse-arrow";
@@ -1331,23 +1839,38 @@ export class SidebarUI {
     chk.type = "checkbox";
     chk.className = "track-chk";
     chk.checked = store.selectedIds.has(bus.id);
-    chk.title = "Seleccionar el Bus (canal maestro del grupo)";
+    chk.title = "Seleccionar únicamente el Grupo/Bus (sin mezclar pistas hijas)";
+    stopBoth(chk);
     chk.addEventListener("click", (e) => {
       e.stopPropagation();
       this._suppressNextScrollFocus = true;
-      store.toggleInSelection(bus.id);
+      const wasSelected = store.selectedIds.has(bus.id);
+      if (wasSelected) {
+        store.toggleInSelection(bus.id);
+        return;
+      }
+      // Seleccionar únicamente el Bus (o sumar a otros Buses ya seleccionados, nunca mezclando pistas hijas)
+      const nextIds = Array.from(store.selectedIds).filter((id) => {
+        const t = store.getTrackById(id);
+        return Boolean(t && t.isGroup);
+      });
+      nextIds.push(bus.id);
+      store.setSelection(nextIds);
     });
 
     const sw = this._makeClickableSwatch(bus);
+    stopBoth(sw);
 
     const title = document.createElement("span");
     title.className = "track-name";
     title.textContent = `📁 ${bus.name} (${visibleCount})`;
-    title.title = "Clic para plegar/desplegar · Doble clic para renombrar Bus en Ableton";
-    title.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-      this.startInlineRename(bus, title);
-    });
+
+    const autoBadge = document.createElement("span");
+    autoBadge.className = "auto-badge" + (bus.automation?.anyActive ? "" : " hidden");
+    autoBadge.textContent = "⚡Auto";
+    autoBadge.title = bus.automation?.anyActive
+      ? `Automatización activa en Live: ${this._formatAutomationSummary(bus)}`
+      : "";
 
     const dynBadge = document.createElement("span");
     dynBadge.className = "dyn-badge" + (bus.dynamics?.hasDevice ? "" : " hidden");
@@ -1358,21 +1881,52 @@ export class SidebarUI {
     eqBadge.className = "eq-badge" + (bus.eq?.hasDevice ? "" : " hidden");
     eqBadge.textContent = bus.eq?.adapterName === "EQ Three" ? "EQ3" : "EQ";
 
+    const btnRename = document.createElement("button");
+    btnRename.className = "icon-btn";
+    btnRename.textContent = "✎";
+    btnRename.title = "Renombrar Grupo/Bus en Ableton";
+    stopBoth(btnRename);
+    btnRename.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.startInlineRename(bus, title);
+    });
+
     const btnLock = document.createElement("button");
     btnLock.className = "icon-btn" + (bus.locked ? " locked" : "");
     btnLock.textContent = bus.locked ? "🔒" : "🔓";
     btnLock.title = bus.locked ? "Desbloquear Bus" : "Bloquear Bus";
+    stopBoth(btnLock);
     btnLock.addEventListener("click", (e) => { e.stopPropagation(); this.toggleLock(bus); });
 
-    const btnM = document.createElement("button");
+   const btnM = document.createElement("button");
     btnM.className = "icon-btn btn-mute" + (bus.mute ? " muted" : "");
     btnM.textContent = "M";
-    btnM.addEventListener("click", (e) => { e.stopPropagation(); abletonService.setMute(bus, !bus.mute, true); });
+    stopBoth(btnM);
+    btnM.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const nextMute = !bus.mute;
+      if (store.selectedIds.size > 1 && store.selectedIds.has(bus.id)) {
+        await abletonService.setBatchMute(store.getSelectedTracks(), nextMute, true);
+      } else {
+        await abletonService.setMute(bus, nextMute, true);
+      }
+      this.updateInspector();
+    });
 
     const btnS = document.createElement("button");
     btnS.className = "icon-btn btn-solo" + (bus.solo ? " soloed" : "");
     btnS.textContent = "S";
-    btnS.addEventListener("click", (e) => { e.stopPropagation(); abletonService.setSolo(bus, !bus.solo, true); });
+    stopBoth(btnS);
+    btnS.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const nextSolo = !bus.solo;
+      if (store.selectedIds.size > 1 && store.selectedIds.has(bus.id)) {
+        await abletonService.setBatchSolo(store.getSelectedTracks(), nextSolo, true);
+      } else {
+        await abletonService.setSolo(bus, nextSolo, true);
+      }
+      this.updateInspector();
+    });
 
     const busMacroId = `bus:${bus.id}`;
     const isExpandedBus = store.viewMode === "macro" && store.expandedMacroId === busMacroId;
@@ -1382,24 +1936,52 @@ export class SidebarUI {
     btnExpand.title = isExpandedBus
       ? "Salir del Drill-Down (volver a vista Macro)"
       : "Expandir Stem en Modo Macro (Drill-Down)";
+    stopBoth(btnExpand);
     btnExpand.addEventListener("click", (e) => {
       e.stopPropagation();
       if (isExpandedBus) store.exitMacroDrillDown();
       else store.enterMacroBus(busMacroId);
     });
 
-    header.append(arrow, chk, sw, title, eqBadge, dynBadge, btnExpand, btnLock, btnM, btnS);
+    header.append(arrow, chk, sw, title, autoBadge, eqBadge, dynBadge, btnRename, btnExpand, btnLock, btnM, btnS);
 
     if (store.showBuses) {
       const btnEye = document.createElement("button");
       btnEye.className = "icon-btn" + (bus.hidden ? " hidden-on" : "");
       btnEye.textContent = bus.hidden ? "⊘" : "👁";
       btnEye.title = bus.hidden ? "Mostrar esfera del Bus en 3D" : "Ocultar esfera del Bus en 3D";
+      stopBoth(btnEye);
       btnEye.addEventListener("click", (e) => { e.stopPropagation(); this.toggleHide(bus); });
       header.insertBefore(btnEye, btnLock);
     }
 
-    header.addEventListener("click", () => store.toggleCollapseGroup(bus.id));
+    // Clic simple: plegar/desplegar (con breve debounce para que doble clic no haga toggle)
+    let clickTimer = null;
+    header.addEventListener("click", () => {
+      if (header.querySelector(".rename-input")) return;
+      clearTimeout(clickTimer);
+      clickTimer = setTimeout(() => {
+        clickTimer = null;
+        store.toggleCollapseGroup(bus.id);
+      }, 210);
+    });
+
+    // Doble clic en el div del Grupo: seleccionar todas las pistas hijas
+    header.addEventListener("dblclick", (e) => {
+      if (e.target?.closest?.(".rename-input")) return;
+      clearTimeout(clickTimer);
+      clickTimer = null;
+      e.stopPropagation();
+      const ids = (childTracks || []).map((c) => c.id);
+      if (ids.length === 0) return;
+      if (store.collapsedGroups.has(String(bus.id))) {
+        store.collapsedGroups.delete(String(bus.id));
+        this.renderTrackList();
+      }
+      this._suppressNextScrollFocus = true;
+      store.setSelection(ids);
+    });
+
     return header;
   }
 
@@ -1438,6 +2020,16 @@ export class SidebarUI {
     chk.addEventListener("click", (e) => {
       e.stopPropagation();
       this._suppressNextScrollFocus = true;
+      // Si se agrega una pista hija, sacar su Bus padre (o Buses) de la multi-selección para evitar doble ganancia
+      if (!store.selectedIds.has(item.id) && !item.isGroup) {
+        const cleaned = Array.from(store.selectedIds).filter((id) => {
+          const t = store.getTrackById(id);
+          return Boolean(t && !t.isGroup);
+        });
+        cleaned.push(item.id);
+        store.setSelection(cleaned);
+        return;
+      }
       store.toggleInSelection(item.id);
     });
 
@@ -1501,12 +2093,30 @@ export class SidebarUI {
     const btnM = document.createElement("button");
     btnM.className = "icon-btn btn-mute" + (item.mute ? " muted" : "");
     btnM.textContent = "M";
-    btnM.addEventListener("click", (e) => { e.stopPropagation(); abletonService.setMute(item, !item.mute, true); });
+    btnM.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const nextMute = !item.mute;
+      if (store.selectedIds.size > 1 && store.selectedIds.has(item.id)) {
+        await abletonService.setBatchMute(store.getSelectedTracks(), nextMute, true);
+      } else {
+        await abletonService.setMute(item, nextMute, true);
+      }
+      this.updateInspector();
+    });
 
     const btnS = document.createElement("button");
     btnS.className = "icon-btn btn-solo" + (item.solo ? " soloed" : "");
     btnS.textContent = "S";
-    btnS.addEventListener("click", (e) => { e.stopPropagation(); abletonService.setSolo(item, !item.solo, true); });
+    btnS.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const nextSolo = !item.solo;
+      if (store.selectedIds.size > 1 && store.selectedIds.has(item.id)) {
+        await abletonService.setBatchSolo(store.getSelectedTracks(), nextSolo, true);
+      } else {
+        await abletonService.setSolo(item, nextSolo, true);
+      }
+      this.updateInspector();
+    });
 
     const sel = document.createElement("select");
     sel.className = "role-select";
@@ -1533,8 +2143,14 @@ export class SidebarUI {
       if (e.shiftKey || e.ctrlKey) store.toggleInSelection(item.id);
       else store.setSelection([item.id]);
     });
+    const autoBadge = document.createElement("span");
+    autoBadge.className = "auto-badge" + (item.automation?.anyActive ? "" : " hidden");
+    autoBadge.textContent = "⚡Auto";
+    autoBadge.title = item.automation?.anyActive
+      ? `Automatización activa en Live: ${this._formatAutomationSummary(item)} — Protegida en Presets y DRY`
+      : "";
 
-    div.append(chk, sw, nm, measuredDot, refBadge, eqBadge, dynBadge, btnEye, btnLock, btnM, btnS, sel);
+    div.append(chk, sw, nm, measuredDot, refBadge, eqBadge, dynBadge, btnEye, btnLock, btnM, btnS, sel, autoBadge);
 
     // Si está dentro de un grupo virtual del front, permite quitarlo del grupo virtual sin tocar Ableton
     if (inVirtualGroupId) {
@@ -1581,7 +2197,7 @@ export class SidebarUI {
       if (isFiltering && !busMatches && visibleChildren.length === 0) return;
 
       const isCollapsed = isFiltering ? false : store.collapsedGroups.has(bus.id);
-      const header = this.buildBusHeaderRow(bus, visibleChildren.length, isCollapsed);
+      const header = this.buildBusHeaderRow(bus, visibleChildren.length, isCollapsed, visibleChildren);
       this.trackListEl.appendChild(header);
       matchedCount++;
 
@@ -1611,6 +2227,7 @@ export class SidebarUI {
 
       const header = document.createElement("div");
       header.className = "group-header";
+      header.title = "Clic: plegar/desplegar · Doble clic: seleccionar todas las pistas del grupo";
 
       const arrow = document.createElement("span");
       arrow.className = "collapse-arrow";
@@ -1621,13 +2238,24 @@ export class SidebarUI {
       sw.style.background = vg.color;
 
       const title = document.createElement("span");
-      title.style.flex = "1";
+      title.className = "track-name";
       title.textContent = `◈ ${vg.name} (${visibleChildren.length})`;
+
+      const btnRenameVg = document.createElement("button");
+      btnRenameVg.className = "icon-btn";
+      btnRenameVg.textContent = "✎";
+      btnRenameVg.title = "Renombrar grupo virtual";
+      btnRenameVg.addEventListener("dblclick", (e) => e.stopPropagation());
+      btnRenameVg.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.startInlineRenameVirtualGroup(vg, title);
+      });
 
       const btnDel = document.createElement("button");
       btnDel.className = "icon-btn";
       btnDel.textContent = "×";
       btnDel.title = "Disolver grupo virtual (no toca Ableton)";
+      btnDel.addEventListener("dblclick", (e) => e.stopPropagation());
       btnDel.addEventListener("click", (e) => {
         e.stopPropagation();
         store.pushHistory(store.captureSnapshot());
@@ -1637,7 +2265,6 @@ export class SidebarUI {
         this.renderTrackList();
       });
 
-
       const vgMacroId = `vg:${vg.id}`;
       const isExpandedVg = store.viewMode === "macro" && store.expandedMacroId === vgMacroId;
       const btnExpandVg = document.createElement("button");
@@ -1646,14 +2273,39 @@ export class SidebarUI {
       btnExpandVg.title = isExpandedVg
         ? "Salir del Drill-Down (volver a vista Macro)"
         : "Expandir Grupo Virtual en Modo Macro (Drill-Down)";
+      btnExpandVg.addEventListener("dblclick", (e) => e.stopPropagation());
       btnExpandVg.addEventListener("click", (e) => {
         e.stopPropagation();
         if (isExpandedVg) store.exitMacroDrillDown();
         else store.enterMacroBus(vgMacroId);
       });
 
-      header.append(arrow, sw, title, btnExpandVg, btnDel);
-      header.addEventListener("click", () => store.toggleCollapseGroup(vg.id));
+      header.append(arrow, sw, title, btnRenameVg, btnExpandVg, btnDel);
+
+      let vgClickTimer = null;
+      header.addEventListener("click", () => {
+        if (header.querySelector(".rename-input")) return;
+        clearTimeout(vgClickTimer);
+        vgClickTimer = setTimeout(() => {
+          vgClickTimer = null;
+          store.toggleCollapseGroup(vg.id);
+        }, 210);
+      });
+      header.addEventListener("dblclick", (e) => {
+        if (e.target?.closest?.(".rename-input")) return;
+        clearTimeout(vgClickTimer);
+        vgClickTimer = null;
+        e.stopPropagation();
+        const ids = visibleChildren.map((c) => c.id);
+        if (ids.length === 0) return;
+        if (store.collapsedGroups.has(String(vg.id))) {
+          store.collapsedGroups.delete(String(vg.id));
+          this.renderTrackList();
+        }
+        this._suppressNextScrollFocus = true;
+        store.setSelection(ids);
+      });
+
       header.addEventListener("dragover", (e) => {
         if (!this.draggedTrackId) return;
         e.preventDefault();
@@ -1665,6 +2317,7 @@ export class SidebarUI {
         header.classList.remove("drop-over");
         if (this.draggedTrackId) store.assignTrackToVirtualGroup(this.draggedTrackId, vg.id);
       });
+
       this.trackListEl.appendChild(header);
 
       if (!isCollapsed) {
@@ -1799,6 +2452,19 @@ export class SidebarUI {
     this.miniTimelineEl = document.getElementById("scenes-mini-timeline");
     this.scenesListEl = document.getElementById("scenes-list");
     this._timelineMaxBar = 32;
+    this._scenesHintEl = null;
+    this._scenesHintTimer = null;
+
+    if (this.scenesListEl?.parentNode && !document.getElementById("scenes-sync-hint")) {
+      const hint = document.createElement("div");
+      hint.id = "scenes-sync-hint";
+      hint.className = "muted-note hidden";
+      hint.style.cssText = "margin:4px 0 2px;color:#fbbf24;font-size:11px;";
+      this.scenesListEl.parentNode.insertBefore(hint, this.scenesListEl);
+      this._scenesHintEl = hint;
+    } else {
+      this._scenesHintEl = document.getElementById("scenes-sync-hint");
+    }
 
     this.btnScenesAuto.addEventListener("click", () => {
       this.btnScenesAuto.blur();
@@ -1824,7 +2490,7 @@ export class SidebarUI {
     this.btnImportCues.addEventListener("click", async () => {
       this.btnImportCues.blur();
       const count = await abletonService.importCueLocators();
-      if (count === 0) alert("No se encontraron Locators/Cue Points en el proyecto de Ableton.");
+      if (count === 0) this._showScenesHint("No se encontraron Locators/Cue Points en el proyecto de Ableton.");
     });
 
     this.miniTimelineEl?.addEventListener("click", (e) => {
@@ -1834,9 +2500,30 @@ export class SidebarUI {
       const targetBar = Math.max(1, Math.round(1 + pct * (this._timelineMaxBar - 1)));
       abletonService.jumpToBeat((targetBar - 1) * 4);
     });
+
     store.on("banks-changed", () => this.syncScenesUI());
-    
     this.syncScenesUI();
+  }
+
+  _showScenesHint(msg, ms = 3600) {
+    if (!this._scenesHintEl) return;
+    clearTimeout(this._scenesHintTimer);
+    this._scenesHintEl.textContent = msg;
+    this._scenesHintEl.classList.remove("hidden");
+    this._scenesHintTimer = setTimeout(() => {
+      this._scenesHintEl?.classList.add("hidden");
+    }, ms);
+  }
+
+  _syncActiveSceneHighlight(beats) {
+    const activeRule = store.getActiveSceneForBeat(Number(beats) || 0);
+    const activeId = activeRule?.id || null;
+    this.scenesListEl?.querySelectorAll(".scene-row[data-scene-id]").forEach((row) => {
+      row.classList.toggle("active", Boolean(activeId && row.dataset.sceneId === activeId));
+    });
+    this.miniTimelineEl?.querySelectorAll(".timeline-marker[data-scene-id]").forEach((pin) => {
+      pin.classList.toggle("active", Boolean(activeId && pin.dataset.sceneId === activeId));
+    });
   }
 
   updateSongBar(beats) {
@@ -1844,12 +2531,17 @@ export class SidebarUI {
     const bar = Math.floor(curBeat / 4) + 1;
     if (this.valSongBar) this.valSongBar.textContent = `Compás ${bar}`;
 
-    const head = this.miniTimelineEl?.querySelector(".timeline-playhead");
-    if (head && this._timelineMaxBar > 1) {
-      const barPos = curBeat / 4 + 1;
-      const pct = clamp(((barPos - 1) / (this._timelineMaxBar - 1)) * 100, 0, 100);
-      head.style.left = `${pct.toFixed(2)}%`;
+    if (this.miniTimelineEl && bar > this._timelineMaxBar) {
+      this._renderMiniTimeline(store.scenes || []);
+    } else {
+      const head = this.miniTimelineEl?.querySelector(".timeline-playhead");
+      if (head && this._timelineMaxBar > 1) {
+        const barPos = curBeat / 4 + 1;
+        const pct = clamp(((barPos - 1) / (this._timelineMaxBar - 1)) * 100, 0, 100);
+        head.style.left = `${pct.toFixed(2)}%`;
+      }
     }
+    this._syncActiveSceneHighlight(curBeat);
   }
 
   _renderMiniTimeline(scenes) {
@@ -1861,7 +2553,6 @@ export class SidebarUI {
 
     this.miniTimelineEl.innerHTML = "";
 
-    // Bloques coloreados por banco A-D
     const bankColors = {
       A: "rgba(59, 130, 246, 0.28)",
       B: "rgba(34, 197, 94, 0.28)",
@@ -1883,11 +2574,11 @@ export class SidebarUI {
       this.miniTimelineEl.appendChild(seg);
     }
 
-    // Marcadores de Locators
     scenes.forEach((r) => {
       const leftPct = clamp(((r.bar - 1) / (maxBar - 1)) * 100, 0, 98);
       const pin = document.createElement("div");
       pin.className = "timeline-marker";
+      pin.dataset.sceneId = r.id;
       pin.style.left = `${leftPct}%`;
       pin.title = `${r.label} (C.${r.bar} · Banco ${r.bank}) — Clic para ir al compás`;
       pin.innerHTML = `<span class="timeline-pin-lbl">${r.bank}·${r.bar}</span>`;
@@ -1898,13 +2589,13 @@ export class SidebarUI {
       this.miniTimelineEl.appendChild(pin);
     });
 
-    // Cabezal en vivo
     const barPos = (store.currentSongBeat || 0) / 4 + 1;
     const headPct = clamp(((barPos - 1) / (maxBar - 1)) * 100, 0, 100);
     const head = document.createElement("div");
     head.className = "timeline-playhead";
     head.style.left = `${headPct.toFixed(2)}%`;
     this.miniTimelineEl.appendChild(head);
+    this._syncActiveSceneHighlight(store.currentSongBeat || 0);
   }
 
   _bindEditableSceneBar(barTag, rule) {
@@ -1935,12 +2626,16 @@ export class SidebarUI {
           if (nextBar !== rule.bar) {
             const oldBeat = rule.beat;
             store.updateSceneRule(rule.id, { beat: (nextBar - 1) * 4 });
-            if (store.syncLocators) await abletonService.syncSceneMoveToLive(oldBeat, rule);
+            if (store.syncLocators) {
+              const res = await abletonService.syncSceneMoveToLive(oldBeat, rule);
+              if (res?.deferred) {
+                this._showScenesHint("Pausá Live para mover el Locator sincronizado en Ableton.");
+              }
+            }
           }
           return;
         }
 
-        // Clic simple -> input numérico inline
         const inp = document.createElement("input");
         inp.type = "number";
         inp.min = "1";
@@ -1958,7 +2653,12 @@ export class SidebarUI {
           if (typed !== rule.bar) {
             const oldBeat = rule.beat;
             store.updateSceneRule(rule.id, { beat: (typed - 1) * 4 });
-            if (store.syncLocators) await abletonService.syncSceneMoveToLive(oldBeat, rule);
+            if (store.syncLocators) {
+              const res = await abletonService.syncSceneMoveToLive(oldBeat, rule);
+              if (res?.deferred) {
+                this._showScenesHint("Pausá Live para mover el Locator sincronizado en Ableton.");
+              }
+            }
           } else {
             this.syncScenesUI();
           }
@@ -1989,6 +2689,18 @@ export class SidebarUI {
     const scenes = store.scenes || [];
     this._renderMiniTimeline(scenes);
 
+    // No destruir inputs si el usuario está escribiendo un compás o nombre dentro de la lista
+    const activeEl = document.activeElement;
+    if (activeEl && this.scenesListEl.contains(activeEl) && activeEl.tagName === "INPUT") {
+      this.scenesListEl.querySelectorAll("select.scene-bank").forEach((sel) => {
+        Array.from(sel.options).forEach((opt) => {
+          const b = opt.value;
+          opt.textContent = store.banks[b] ? `Banco ${b}` : `Banco ${b} (vacío)`;
+        });
+      });
+      return;
+    }
+
     this.scenesListEl.innerHTML = "";
     if (scenes.length === 0) {
       this.scenesListEl.innerHTML = `<div class="muted-note" style="margin:2px 0 0;">Guardá Verso en <b>A</b> y Estribillo en <b>B</b>, y tocá "+ Escena aquí" mientras suena el tema.</div>`;
@@ -1998,6 +2710,7 @@ export class SidebarUI {
     scenes.forEach((r) => {
       const row = document.createElement("div");
       row.className = "scene-row";
+      row.dataset.sceneId = r.id;
 
       const barTag = document.createElement("span");
       barTag.className = "scene-bar editable";
@@ -2008,8 +2721,17 @@ export class SidebarUI {
       inp.type = "text";
       inp.className = "scene-name";
       inp.value = r.label;
+      inp.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") inp.blur();
+        if (ev.key === "Escape") {
+          inp.value = r.label;
+          inp.blur();
+        }
+      });
       inp.addEventListener("change", async () => {
-        store.updateSceneRule(r.id, { label: inp.value });
+        const clean = inp.value.trim() || `Compás ${r.bar}`;
+        store.updateSceneRule(r.id, { label: clean });
         if (store.syncLocators) await abletonService.syncSceneRenameToLive(r);
       });
 
@@ -2030,11 +2752,18 @@ export class SidebarUI {
       del.addEventListener("click", async () => {
         const deletedRule = { ...r };
         store.removeSceneRule(r.id);
-        if (store.syncLocators) await abletonService.syncSceneDeleteFromLive(deletedRule);
+        if (store.syncLocators) {
+          const res = await abletonService.syncSceneDeleteFromLive(deletedRule);
+          if (res?.deferred) {
+            this._showScenesHint("Pausá Live para eliminar el Locator sincronizado en Ableton.");
+          }
+        }
       });
 
       row.append(barTag, inp, sel, del);
       this.scenesListEl.appendChild(row);
     });
+
+    this._syncActiveSceneHighlight(store.currentSongBeat || 0);
   }
 }

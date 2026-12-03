@@ -907,6 +907,24 @@ export function analyzeMixSpace(
   const bandEnergy = { low: 0, lowMid: 0, highMid: 0, high: 0 };
   const lowEndStereoWarnings = [];
 
+  const phaseWarnings = [];
+  const unexpectedSubWarnings = [];
+  const clippingWarnings = [];
+
+  const HIGH_ROLES_NO_SUB = {
+    hihat: 260,
+    overhead: 260,
+    backing_vox: 140,
+    lead_vox: 95,
+    guitar: 100,
+    rhythm_gtr_l: 100,
+    rhythm_gtr_r: 100,
+    lead_gtr: 110,
+    piano_keys: 85,
+    synth_pad: 100,
+    snare: 95,
+  };
+
   for (const entry of active) {
     const t = entry.item;
     totalGeoVol += entry.itemVol;
@@ -953,6 +971,81 @@ export function analyzeMixSpace(
         db: entry.db,
         fromMeasured: measuredLowStereo,
       });
+      const mp = t.measuredProfile;
+    const hasValidMp = Boolean(mp && Number.isFinite(mp.centroidHz));
+
+    // 1) Alerta de Fase / Cancelación Mono (correlation < 0.05)
+    if (
+      hasValidMp &&
+      Number.isFinite(mp.correlation) &&
+      mp.correlation < 0.05 &&
+      (!Number.isFinite(mp.peakDb) || mp.peakDb > -48)
+    ) {
+      phaseWarnings.push({
+        id: t.id,
+        name: t.name,
+        correlation: Number(mp.correlation.toFixed(2)),
+        stereoWidth: Number((mp.stereoWidth || 0).toFixed(2)),
+        hasUtility: Boolean(t.utility?.hasDevice),
+      });
+    }
+
+    // 2) Alerta de Sub inesperado (<150 Hz) en roles agudos/medios
+    const suggestedHpfHz = HIGH_ROLES_NO_SUB[t.role] || null;
+    if (suggestedHpfHz && hasValidMp && Array.isArray(mp.bands) && mp.bands.length >= 7) {
+      let trackMaxBandDb = -Infinity;
+      for (let bi = 0; bi < 7; bi++) {
+        const d = mp.bands[bi]?.db;
+        if (Number.isFinite(d) && d > trackMaxBandDb) trackMaxBandDb = d;
+      }
+
+      const subBand = mp.bands[0]; // 20–60 Hz
+      const bassBand = mp.bands[1]; // 60–250 Hz
+      const subDb = Number.isFinite(subBand?.db) ? subBand.db : -100;
+      const bassDb = Number.isFinite(bassBand?.db) ? bassBand.db : -100;
+      const bassUnder150 = !Number.isFinite(bassBand?.peakHz) || bassBand.peakHz <= 160;
+      const lowEnergyDb = Math.max(subDb, bassUnder150 ? bassDb : -100);
+
+      // Verifica si la pista ya tiene un HPF activo razonable en su EQ
+      const hasActiveHpf = Array.isArray(t.eq?.bands) && t.eq.bands.some(
+        (b) => b?.on && (b.type === 0 || b.type === 1) && (b.freqHz || 0) >= Math.min(90, suggestedHpfHz * 0.75)
+      );
+
+      if (
+        !hasActiveHpf &&
+        Number.isFinite(trackMaxBandDb) &&
+        lowEnergyDb > -46 &&
+        lowEnergyDb >= trackMaxBandDb - 14
+      ) {
+        const peakHz = subDb >= bassDb
+          ? (subBand?.peakHz || 45)
+          : (bassBand?.peakHz || 110);
+        unexpectedSubWarnings.push({
+          id: t.id,
+          name: t.name,
+          role: t.role,
+          lowEnergyDb: Number(lowEnergyDb.toFixed(1)),
+          relToPeakDb: Number((lowEnergyDb - trackMaxBandDb).toFixed(1)),
+          peakHz: Math.round(peakHz),
+          suggestedHpfHz,
+          hasEq: Boolean(t.eq?.hasDevice),
+        });
+      }
+    }
+
+    // 3) Alerta de Clipping (peakDb medido >= -0.2 dBFS o vúmetro vivo >= -0.2 dBFS)
+    const measuredPeak = hasValidMp && Number.isFinite(mp.peakDb) ? mp.peakDb : -Infinity;
+    const liveMeterDb = (t.meter || 0) > 0.01 ? abletonMeterToDb(t.meter) : -Infinity;
+    const worstPeakDb = Math.max(measuredPeak, liveMeterDb);
+    if (Number.isFinite(worstPeakDb) && worstPeakDb >= -0.2) {
+      clippingWarnings.push({
+        id: t.id,
+        name: t.name,
+        peakDb: Number(worstPeakDb.toFixed(1)),
+        fromLive: liveMeterDb >= -0.2,
+        locked: Boolean(t.locked),
+      });
+    }
     }
   }
 
@@ -1042,6 +1135,9 @@ export function analyzeMixSpace(
     lowEndPct,
     spectralBalance,
     lowEndStereoWarnings,
+    phaseWarnings: phaseWarnings.sort((a, b) => a.correlation - b.correlation),
+    unexpectedSubWarnings: unexpectedSubWarnings.sort((a, b) => b.lowEnergyDb - a.lowEnergyDb),
+    clippingWarnings: clippingWarnings.sort((a, b) => b.peakDb - a.peakDb),
     densityZone,
     densityClass,
     activeCount: active.length,
@@ -1138,4 +1234,129 @@ export class MasterLoudnessTracker {
     this.rawMeterMax = 0;
     this.crestEstimateDb = 0;
   }
+}
+
+// =========================================================================
+// 7. DIAGNÓSTICO ACCIONABLE VS REF (7 BANDAS → RESPONSABLES EXACTOS EN dB)
+// =========================================================================
+export function diagnoseMixVsRef(liveMetrics, refProfile, tracks = [], { matchLevel = true, thresholdDb = 2.2 } = {}) {
+  if (!liveMetrics?.bands?.length || !refProfile?.bands?.length) {
+    return { ok: false, reason: "Necesitás Audio Real activo y una huella REF capturada.", findings: [] };
+  }
+
+  let offsetDb = 0;
+  if (matchLevel) {
+    const liveLufs = Number.isFinite(liveMetrics.shortTermLufs)
+      ? liveMetrics.shortTermLufs
+      : liveMetrics.momentaryLufs;
+    if (Number.isFinite(liveLufs) && liveLufs > -55 && Number.isFinite(refProfile.avgLufs) && refProfile.avgLufs > -55) {
+      offsetDb = clamp(liveLufs - refProfile.avgLufs, -24, 24);
+    } else {
+      let acc = 0;
+      let cnt = 0;
+      for (let i = 1; i <= 5 && i < liveMetrics.bands.length && i < refProfile.bands.length; i++) {
+        if (liveMetrics.bands[i].db > -75 && refProfile.bands[i].db > -75) {
+          acc += liveMetrics.bands[i].db - refProfile.bands[i].db;
+          cnt++;
+        }
+      }
+      if (cnt > 0) offsetDb = clamp(acc / cnt, -24, 24);
+    }
+  }
+
+  const anySolo = tracks.some((t) => t.solo);
+  const activeTracks = tracks.filter((t) => {
+    if (t.isGroup || t.isReference || t.hidden || t.mute) return false;
+    if (anySolo && !t.solo) return false;
+    return (t.vol ?? 0) > 0.02;
+  });
+
+  const findings = [];
+  for (let i = 0; i < PSYCHO_BANDS_7.length && i < liveMetrics.bands.length && i < refProfile.bands.length; i++) {
+    const spec = PSYCHO_BANDS_7[i];
+    const liveDb = liveMetrics.bands[i]?.db;
+    const refDb = refProfile.bands[i]?.db;
+    if (!Number.isFinite(liveDb) || !Number.isFinite(refDb) || liveDb <= -76 || refDb <= -76) continue;
+
+    const deltaDb = liveDb - (refDb + offsetDb);
+    if (Math.abs(deltaDb) < thresholdDb) continue;
+
+    const direction = deltaDb > 0 ? "excess" : "deficit";
+    const scored = [];
+
+    for (const t of activeTracks) {
+      const faderDb = abletonVolToDb(t.vol);
+      if (!Number.isFinite(faderDb)) continue;
+      const mpBands = t.measuredProfile?.bands;
+
+      if (Array.isArray(mpBands) && mpBands.length >= 7) {
+        let peakDb = -Infinity;
+        for (let k = 0; k < 7; k++) {
+          const d = mpBands[k]?.db;
+          if (Number.isFinite(d) && d > peakDb) peakDb = d;
+        }
+        const bDb = mpBands[i]?.db;
+        if (!Number.isFinite(bDb) || !Number.isFinite(peakDb) || bDb <= -68) continue;
+        const relDb = bDb - peakDb;
+        if (relDb < -15) continue;
+
+        const effDb = faderDb + relDb;
+        const power = Math.pow(10, effDb / 10);
+        const targetHz = Number.isFinite(mpBands[i]?.peakHz) ? mpBands[i].peakHz : spec.centerHz;
+        scored.push({
+          track: t,
+          power,
+          measured: true,
+          bandDb: Number(bDb.toFixed(1)),
+          targetHz: Math.round(targetHz),
+        });
+      } else {
+        const trackHz = yToFreq(t.y);
+        const barkDist = Math.abs(hzToBark(trackHz) - spec.bark);
+        if (barkDist > 3.2) continue;
+        const proxDb = -barkDist * 4.2;
+        const power = Math.pow(10, (faderDb + proxDb) / 10) * 0.55;
+        scored.push({
+          track: t,
+          power,
+          measured: false,
+          bandDb: null,
+          targetHz: Math.round(spec.centerHz),
+        });
+      }
+    }
+
+    scored.sort((a, b) => b.power - a.power);
+    const totalPower = scored.reduce((acc, s) => acc + s.power, 0);
+    const suggestedMag = Number(clamp(Math.abs(deltaDb) * 0.55, 1.5, 3.0).toFixed(1));
+    const suggestedGainDb = direction === "excess" ? -suggestedMag : suggestedMag;
+
+    const culprits = scored.slice(0, 3).map((s) => ({
+      track: s.track,
+      sharePct: totalPower > 0 ? Math.round((s.power / totalPower) * 100) : 0,
+      measured: s.measured,
+      bandDb: s.bandDb,
+      targetHz: s.targetHz,
+      suggestedGainDb,
+    }));
+
+    findings.push({
+      bandIndex: i,
+      key: spec.key,
+      label: spec.label,
+      shortLabel: spec.shortLabel,
+      centerHz: spec.centerHz,
+      deltaDb: Number(deltaDb.toFixed(1)),
+      direction,
+      culprits,
+    });
+  }
+
+  findings.sort((a, b) => Math.abs(b.deltaDb) - Math.abs(a.deltaDb));
+  return {
+    ok: true,
+    status: findings.length === 0 ? "ok" : "deviations",
+    offsetDb: Number(offsetDb.toFixed(1)),
+    findings: findings.slice(0, 3),
+  };
 }

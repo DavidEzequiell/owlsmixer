@@ -134,8 +134,10 @@ async function performRedo() {
 }
 
 async function handleImportMix(data) {
-  if (!data || !data.snapshot || !Array.isArray(data.snapshot.tracks) || data.snapshot.tracks.length === 0) {
-    throw new Error("El archivo JSON no contiene un snapshot de pistas válido.");
+  const hasSnapshot = Boolean(data?.snapshot && Array.isArray(data.snapshot.tracks) && data.snapshot.tracks.length > 0);
+  const hasBanks = Boolean(data?.banks && ["A", "B", "C", "D"].some((s) => Array.isArray(data.banks[s]?.tracks)));
+  if (!data || (!hasSnapshot && !hasBanks)) {
+    throw new Error("El archivo JSON no contiene un snapshot ni bancos válidos.");
   }
   if (historyBusy || abletonService.isBusy()) return;
 
@@ -145,38 +147,104 @@ async function handleImportMix(data) {
       if (store.isDryBypass) {
         store.isDryBypass = false;
         store.dryReturnSnapshot = null;
-        store.emit("banks-changed");
       }
+      if (store.isAbRefActive) {
+        store.clearAbRefState();
+      }
+      if (store.expandedMacroId) {
+        store.exitMacroDrillDown();
+      }
+      store.setSelection([]);
 
       store.pushHistory(store.captureSnapshot());
+
       if (data.settings && typeof data.settings === "object") {
         store.updateSettings(data.settings);
       }
-      if (Array.isArray(data.scenes)) {
-        store.scenes = data.scenes
-          .filter((s) => s && typeof s === "object")
-          .map((s, idx) => {
-            const beat = Math.max(0, Number(s.beat) || 0);
-            const bar = Math.floor(beat / 4) + 1;
-            const bank = ["A", "B", "C", "D"].includes(s.bank) ? s.bank : "A";
-            return {
-              id: String(s.id || `sc_imp_${Date.now().toString(36)}_${idx}`),
-              beat,
-              bar,
-              bank,
-              label: String(s.label || `Compás ${bar}`).trim(),
-            };
-          })
-          .sort((a, b) => a.beat - b.beat);
-        store.lastSceneRuleId = null;
-        store.emit("scenes-changed");
+
+      if (Array.isArray(data.collapsedGroups)) {
+        store.collapsedGroups = new Set(data.collapsedGroups.map(String));
+      } else {
+        store.collapsedGroups.clear();
       }
 
-      const res = await abletonService.applySnapshot(data.snapshot, { label: "Aplicando mix importado..." });
+      if (Array.isArray(data.ignoredCollisions)) {
+        store.ignoredCollisions = new Set(data.ignoredCollisions.map(String));
+      }
+
+      if (data.refProfile && Array.isArray(data.refProfile.bands)) {
+        store.setRefProfile(data.refProfile);
+      } else if (data.refProfile === null) {
+        store.clearRefProfile();
+      }
+
+      // Restaurar los 4 bancos A/B/C/D + activeBank de forma limpia
+      store.banks = { A: null, B: null, C: null, D: null };
+      store.activeBank = null;
+
+      if (hasBanks) {
+        for (const slot of ["A", "B", "C", "D"]) {
+          if (Array.isArray(data.banks[slot]?.tracks)) {
+            store.banks[slot] = store.cloneSnapshot(data.banks[slot]);
+          }
+        }
+        if (data.activeBank && store.banks[data.activeBank]) {
+          store.activeBank = data.activeBank;
+        } else {
+          store.activeBank = ["A", "B", "C", "D"].find((s) => Boolean(store.banks[s])) || null;
+        }
+      } else if (hasSnapshot) {
+        store.banks.A = store.cloneSnapshot(data.snapshot);
+        store.activeBank = "A";
+      }
+
+      // Determinar el snapshot principal a aplicar en Live y en el Stage 3D
+      const targetSnapshot = hasSnapshot
+        ? store.cloneSnapshot(data.snapshot)
+        : store.activeBank && store.banks[store.activeBank]
+          ? store.cloneSnapshot(store.banks[store.activeBank])
+          : null;
+
+      if (Array.isArray(data.scenes)) {
+        store.scenesAutoEnabled = Boolean(data.scenesAutoEnabled);
+        store.syncLocators = Boolean(data.syncLocators);
+        store.setScenes(data.scenes);
+      } else {
+        store.scenesAutoEnabled = false;
+        store.setScenes([]);
+      }
+
+      let res = null;
+      if (targetSnapshot) {
+        res = await abletonService.applySnapshot(targetSnapshot, {
+          label: "Aplicando mix importado...",
+          preserveMeta: false,
+        });
+      }
+
       if (data.reverb && store.reverbInfo.connected) {
         if (typeof data.reverb.decay === "number") abletonService.setReverbDecay(data.reverb.decay, true);
         if (typeof data.reverb.predelay === "number") abletonService.setReverbPredelay(data.reverb.predelay, true);
       }
+
+      // Refresco total de escena 3D y UI para evitar cualquier resto visual
+      store.pruneInvalidSelection();
+      stage.applyStageSettings();
+      stage.rebuildOrbs();
+      sidebar.renderGroupsBar();
+      sidebar.renderTrackList();
+      sidebar.updateReverbUI();
+      sidebar.updateInspector();
+      sidebar.syncMuteSoloBadges();
+      sidebar.syncScenesUI();
+      hud.syncBanksUI();
+      hud.syncSettingsUI();
+      hud.syncViewModeUI();
+      hud.syncAbRefUI();
+      runMixAnalysis(true);
+
+      store.emit("banks-changed");
+      store.saveSessionNow();
 
       if (res && res.total > 0 && res.matched < res.total) {
         console.info(`Mix importado: ${res.matched}/${res.total} pistas coincidieron con la sesión actual.`);
@@ -550,6 +618,9 @@ store.on("selection", () => {
   const sel = store.getSelectedTracks();
   for (const t of sel) {
     if (!t.eq?.bound) abletonService.ensureEqBound(t);
+    if (t.dynamics?.hasDevice && (t.dynamics.controllable || abletonService.isDemoMode()) && !t.dynamics.bound) {
+      abletonService.ensureDynamicsBound(t);
+    }
   }
   if (store.viewMode === "eq") {
     bindCollidingRivalsEq(sel[0]);
@@ -606,6 +677,10 @@ store.on("eq-changed", () => {
   if (store.viewMode !== "eq") scheduleMixAnalysis();
 });
 
+store.on("dynamics-changed", () => {
+  sidebar.updateInspector();
+});
+
 store.on("request-mix-analysis", () => {
   runMixAnalysis(true);
 });
@@ -635,6 +710,7 @@ store.on("snapshot-applied", () => {
   sidebar.renderTrackList();
   sidebar.syncMuteSoloBadges();
   sidebar.updateInspector();
+  hud.syncBanksUI();
   hud.syncViewModeUI();
   hud.syncAbRefUI();
 });

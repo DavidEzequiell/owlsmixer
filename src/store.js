@@ -42,7 +42,7 @@ export function getTrackBaseY(track) {
   }
   return ROLES[track?.role]?.defaultY ?? 0;
 }
-export const APP_VERSION = "0.0.95";
+export const APP_VERSION = "0.0.96";
 
 const SETTINGS_KEY = "owls3d_settings_v3";
 const SESSIONS_INDEX_KEY = "owls3d_sessions_index_v1";
@@ -156,6 +156,12 @@ class Store extends EventTarget {
       peakDb: -Infinity,
       clipping: false,
     };
+
+    this.masterMono = {
+      connected: false,
+      active: false,
+      deviceName: null,
+    };
     this.audioReal = {
       status: "disconnected", // "disconnected" | "connecting" | "connected" | "silent" | "error"
       sourceType: null,       // null | "device" | "file"
@@ -204,6 +210,9 @@ class Store extends EventTarget {
       activeCount: 0,
       collisions: [],
       lowEndStereoWarnings: [],
+      phaseWarnings: [],
+      unexpectedSubWarnings: [],
+      clippingWarnings: [],
       spectralBalance: { low: 0, lowMid: 0, highMid: 0, high: 0 },
     };
 
@@ -445,6 +454,8 @@ class Store extends EventTarget {
     this._restoredSessionKey = null;
     this.lastAutosaveAt = null;
     this.lastSessionRestored = false;
+    this.masterMono = { connected: false, active: false, deviceName: null };
+    this.emit("master-mono-changed", this.masterMono);
     this.emit("history");
     this.emit("banks-changed");
     this.emit("scenes-changed");
@@ -758,6 +769,88 @@ class Store extends EventTarget {
     return true;
   }
 
+  cloneSnapshot(snap, { compact = false } = {}) {
+    if (!snap || !Array.isArray(snap.tracks)) return null;
+    return {
+      reverb: snap.reverb
+        ? {
+            decay: Number.isFinite(Number(snap.reverb.decay)) ? clamp(Number(snap.reverb.decay), 0, 1) : 0.45,
+            predelay: Number.isFinite(Number(snap.reverb.predelay)) ? clamp(Number(snap.reverb.predelay), 0, 1) : 0.2,
+          }
+        : null,
+      virtualGroups: Array.isArray(snap.virtualGroups)
+        ? snap.virtualGroups
+            .filter((g) => g && g.id)
+            .map((g) => ({
+              id: String(g.id),
+              name: String(g.name || "Grupo").trim(),
+              color: String(g.color || "#38bdf8"),
+            }))
+        : [],
+      tracks: snap.tracks
+        .filter((t) => t && typeof t === "object")
+        .map((t) => ({
+          id: t.id != null ? String(t.id) : "",
+          index: typeof t.index === "number" && Number.isFinite(t.index) ? t.index : undefined,
+          isGroup: Boolean(t.isGroup),
+          name: String(t.name || ""),
+          colorHex: typeof t.colorHex === "string" ? t.colorHex : "#3b82f6",
+          pan: Number.isFinite(Number(t.pan)) ? clamp(Number(t.pan), -1, 1) : 0,
+          vol: Number.isFinite(Number(t.vol)) ? clamp(Number(t.vol), 0, 1) : 0.85,
+          sendA: Number.isFinite(Number(t.sendA)) ? clamp(Number(t.sendA), 0, 1) : 0,
+          y: Number.isFinite(Number(t.y)) ? clamp(Number(t.y), -HALF_H + 0.25, HALF_H - 0.25) : 0,
+          mute: Boolean(t.mute),
+          solo: Boolean(t.solo),
+          role: t.role && ROLES[t.role] ? t.role : "other",
+          shape: t.shape === "oblong" ? "oblong" : "sphere",
+          sizeScale: Number.isFinite(Number(t.sizeScale)) ? clamp(Number(t.sizeScale), 0.4, 2.4) : 1.0,
+          hidden: Boolean(t.hidden),
+          locked: Boolean(t.locked),
+          isReference: !t.isGroup && Boolean(t.isReference),
+          vGroupId: !t.isGroup && t.vGroupId ? String(t.vGroupId) : null,
+          measuredProfile:
+            !compact && t.measuredProfile && Number.isFinite(t.measuredProfile.centroidHz)
+              ? JSON.parse(JSON.stringify(t.measuredProfile))
+              : null,
+          eqBands: Array.isArray(t.eqBands)
+            ? t.eqBands.map((b, idx) => ({
+                bandNum: Number.isFinite(Number(b?.bandNum)) ? Number(b.bandNum) : idx + 1,
+                on: Boolean(b?.on),
+                type: Number.isFinite(Number(b?.type)) ? Math.round(clamp(Number(b.type), 0, 7)) : 3,
+                freqHz: Number.isFinite(Number(b?.freqHz)) ? clamp(Number(b.freqHz), 10, 22000) : 1000,
+                gainDb: Number.isFinite(Number(b?.gainDb)) ? clamp(Number(b.gainDb), -18, 18) : 0,
+                q: Number.isFinite(Number(b?.q)) ? clamp(Number(b.q), 0, 1) : 0.38,
+              }))
+            : null,
+        })),
+    };
+  }
+
+  sanitizeScenes(rawScenes) {
+    if (!Array.isArray(rawScenes)) return [];
+    return rawScenes
+      .filter((s) => s && typeof s === "object")
+      .map((s, idx) => {
+        const beat = Math.max(0, Math.round((Number(s.beat) || 0) * 4) / 4);
+        const bar = Math.floor(beat / 4) + 1;
+        const bank = ["A", "B", "C", "D"].includes(s.bank) ? s.bank : "A";
+        return {
+          id: String(s.id || `sc_${Date.now().toString(36)}_${idx}`),
+          beat,
+          bar,
+          bank,
+          label: String(s.label || `Compás ${bar}`).trim() || `Compás ${bar}`,
+        };
+      })
+      .sort((a, b) => a.beat - b.beat);
+  }
+
+  setScenes(nextScenes) {
+    this.scenes = this.sanitizeScenes(nextScenes);
+    this.lastSceneRuleId = null;
+    this.emit("scenes-changed");
+  }
+
   captureSnapshot() {
     return {
       reverb: { decay: this.reverbInfo.decay, predelay: this.reverbInfo.predelay },
@@ -765,6 +858,7 @@ class Store extends EventTarget {
       tracks: this.tracks.map((t) => ({
         id: t.id,
         index: t.index,
+        isGroup: Boolean(t.isGroup),
         name: t.name,
         colorHex: t.colorHex,
         pan: t.pan,
@@ -780,7 +874,7 @@ class Store extends EventTarget {
         locked: t.locked,
         isReference: Boolean(t.isReference),
         vGroupId: t.vGroupId,
-        measuredProfile: t.measuredProfile ? { ...t.measuredProfile } : null,
+        measuredProfile: t.measuredProfile ? JSON.parse(JSON.stringify(t.measuredProfile)) : null,
         eqBands: t.eq?.bound
           ? t.eq.bands.map((b) => ({
               bandNum: b.bandNum,
@@ -839,6 +933,21 @@ class Store extends EventTarget {
     return vg;
   }
 
+  renameVirtualGroup(vGroupId, newName) {
+    const clean = String(newName || "").trim();
+    const vg = this.virtualGroups.find((g) => g.id === String(vGroupId));
+    if (!vg || !clean || clean === vg.name) return false;
+    const before = this.captureSnapshot();
+    vg.name = clean;
+    this.pushHistory(before);
+    this.emit("groups");
+    return true;
+  }
+
+  getAutomatedTracks(pool = this.tracks) {
+    return (pool || []).filter((t) => Boolean(t?.automation?.anyActive));
+  }
+
   assignTrackToVirtualGroup(trackId, vGroupId) {
     const t = this.getTrackById(trackId);
     if (!t || t.isGroup) return;
@@ -872,26 +981,27 @@ class Store extends EventTarget {
     this.emit("banks-changed");
   }
 
-  buildDrySnapshot(baseSnap) {
+  buildDrySnapshot(baseSnap, { preserveAutomated = false } = {}) {
     return {
       reverb: baseSnap.reverb,
       virtualGroups: baseSnap.virtualGroups,
-      tracks: baseSnap.tracks.map((t) =>
-        t.isReference
-          ? { ...t }
-          : {
-              ...t,
-              pan: 0,
-              vol: 0.85, // 0.0 dB neutro de Ableton Live
-              sendA: 0,
-              y: getTrackBaseY(t),
-              shape: "sphere",
-              sizeScale: 1.0,
-              eqBands: Array.isArray(t.eqBands)
-                ? t.eqBands.map((b) => ({ ...b, on: false }))
-                : null,
-            }
-      ),
+      tracks: baseSnap.tracks.map((t) => {
+        if (t.isReference) return { ...t };
+        const live = preserveAutomated ? this.getTrackById(t.id) : null;
+        const auto = live?.automation || null;
+        return {
+          ...t,
+          pan: auto?.pan ? t.pan : 0,
+          vol: auto?.vol ? t.vol : 0.85, // 0.0 dB neutro de Ableton Live
+          sendA: auto?.sendA ? t.sendA : 0,
+          y: getTrackBaseY(t),
+          shape: "sphere",
+          sizeScale: 1.0,
+          eqBands: Array.isArray(t.eqBands)
+            ? t.eqBands.map((b) => ({ ...b, on: false }))
+            : null,
+        };
+      }),
     };
   }
 
@@ -1005,10 +1115,34 @@ class Store extends EventTarget {
     }, delayMs);
   }
 
+  _buildSerializedBanks({ compact = false } = {}) {
+    const out = { A: null, B: null, C: null, D: null };
+    for (const slot of ["A", "B", "C", "D"]) {
+      if (this.banks[slot]?.tracks) {
+        out[slot] = this.cloneSnapshot(this.banks[slot], { compact });
+      }
+    }
+    // Mantiene actualizado el banco activo con la mezcla real más reciente
+    if (this.activeBank && ["A", "B", "C", "D"].includes(this.activeBank)) {
+      const liveBase = this.isDryBypass && this.dryReturnSnapshot
+        ? this.dryReturnSnapshot
+        : this.tracks.length > 0
+          ? this.captureSnapshot()
+          : null;
+      if (liveBase) {
+        out[this.activeBank] = this.cloneSnapshot(liveBase, { compact });
+      }
+    }
+    return out;
+  }
+
   saveSessionNow() {
     if (this.tracks.length === 0 || this.isDryBypass) return false;
     const { key, names } = this.computeSessionSignature();
     const now = Date.now();
+    const serializedBanks = this._buildSerializedBanks({ compact: true });
+    const safeActiveBank =
+      this.activeBank && serializedBanks[this.activeBank] ? this.activeBank : null;
 
     const payload = {
       version: APP_VERSION,
@@ -1016,10 +1150,10 @@ class Store extends EventTarget {
       virtualGroups: this.virtualGroups.map((g) => ({ ...g })),
       collapsedGroups: Array.from(this.collapsedGroups),
       ignoredCollisions: Array.from(this.ignoredCollisions),
-      banks: this.banks,
-      activeBank: this.activeBank,
-      scenes: this.scenes,
-      scenesAutoEnabled: this.scenesAutoEnabled,
+      banks: serializedBanks,
+      activeBank: safeActiveBank,
+      scenes: this.scenes.map((s) => ({ ...s })),
+      scenesAutoEnabled: Boolean(this.scenesAutoEnabled),
       syncLocators: Boolean(this.syncLocators),
       refProfile: this.refProfile || null,
       tracksMeta: this.tracks.map((t) => ({
@@ -1042,12 +1176,17 @@ class Store extends EventTarget {
     try {
       localStorage.setItem(storageKey, JSON.stringify(payload));
     } catch {
-      // Si se llena la cuota de localStorage, guarda sin snapshots pesados de bancos
+      // Fallback si se llena localStorage: intenta recortar refProfile primero, antes que perder bancos
       try {
-        const slim = { ...payload, banks: { A: null, B: null, C: null, D: null }, activeBank: null };
-        localStorage.setItem(storageKey, JSON.stringify(slim));
+        const noRef = { ...payload, refProfile: null };
+        localStorage.setItem(storageKey, JSON.stringify(noRef));
       } catch {
-        return false;
+        try {
+          const slim = { ...payload, refProfile: null, banks: { A: null, B: null, C: null, D: null }, activeBank: null };
+          localStorage.setItem(storageKey, JSON.stringify(slim));
+        } catch {
+          return false;
+        }
       }
     }
 
@@ -1066,6 +1205,8 @@ class Store extends EventTarget {
 
     if (Array.isArray(data.virtualGroups)) {
       this.virtualGroups = data.virtualGroups.map((g) => ({ ...g }));
+    } else {
+      this.virtualGroups = [];
     }
     const validVGroups = new Set(this.virtualGroups.map((g) => g.id));
 
@@ -1106,23 +1247,30 @@ class Store extends EventTarget {
       t.vGroupId = !t.isGroup && meta.vGroupId && validVGroups.has(meta.vGroupId) ? meta.vGroupId : null;
       t.measuredProfile =
         meta.measuredProfile && Number.isFinite(meta.measuredProfile.centroidHz)
-          ? { ...meta.measuredProfile }
+          ? JSON.parse(JSON.stringify(meta.measuredProfile))
           : null;
     }
 
+    this.banks = { A: null, B: null, C: null, D: null };
+    this.activeBank = null;
     if (data.banks && typeof data.banks === "object") {
       for (const slot of ["A", "B", "C", "D"]) {
-        if (data.banks[slot]?.tracks) this.banks[slot] = data.banks[slot];
+        if (data.banks[slot]?.tracks) {
+          this.banks[slot] = this.cloneSnapshot(data.banks[slot]);
+        }
       }
       if (data.activeBank && this.banks[data.activeBank]) {
         this.activeBank = data.activeBank;
+      } else {
+        this.activeBank = ["A", "B", "C", "D"].find((s) => Boolean(this.banks[s])) || null;
       }
     }
 
     if (Array.isArray(data.scenes)) {
-      this.scenes = data.scenes.map((s) => ({ ...s }));
+      this.scenes = this.sanitizeScenes(data.scenes);
       this.scenesAutoEnabled = Boolean(data.scenesAutoEnabled);
       this.syncLocators = Boolean(data.syncLocators);
+      this.lastSceneRuleId = null;
     }
 
     if (data.refProfile && Array.isArray(data.refProfile.bands)) {
@@ -1130,9 +1278,13 @@ class Store extends EventTarget {
     } else {
       this.refProfile = null;
     }
-    this.emit("ref-profile-changed", this.refProfile);
+
     this.lastAutosaveAt = data.updatedAt || Date.now();
     this.lastSessionRestored = true;
+    this.emit("ref-profile-changed", this.refProfile);
+    this.emit("banks-changed");
+    this.emit("scenes-changed");
+    this.emit("groups");
     this.emit("session-restored", { updatedAt: this.lastAutosaveAt });
     return true;
   }
@@ -1272,15 +1424,28 @@ class Store extends EventTarget {
   }
 
   buildExportPayload() {
+    const baseSnapshot =
+      this.isDryBypass && this.dryReturnSnapshot
+        ? this.cloneSnapshot(this.dryReturnSnapshot)
+        : this.captureSnapshot();
+    const banks = this._buildSerializedBanks({ compact: false });
+    const activeBank = this.activeBank && banks[this.activeBank] ? this.activeBank : null;
+
     return {
       app: "Owls3DMixer",
       version: APP_VERSION,
       projectTitle: "Mix by OwlsMixer3D",
       exportedAt: new Date().toISOString(),
-      settings: this.settings,
+      settings: { ...this.settings },
       reverb: { decay: this.reverbInfo.decay, predelay: this.reverbInfo.predelay },
-      snapshot: this.captureSnapshot(),
-      scenes: this.scenes,
+      snapshot: baseSnapshot,
+      banks,
+      activeBank,
+      scenes: this.scenes.map((s) => ({ ...s })),
+      scenesAutoEnabled: Boolean(this.scenesAutoEnabled),
+      syncLocators: Boolean(this.syncLocators),
+      collapsedGroups: Array.from(this.collapsedGroups),
+      ignoredCollisions: Array.from(this.ignoredCollisions),
       refProfile: this.refProfile || null,
     };
   }
