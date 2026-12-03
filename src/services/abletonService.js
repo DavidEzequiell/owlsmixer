@@ -1,6 +1,5 @@
 import { demoService } from "./demoService.js";
-import { audioAnalyzerService, GIBSON_BANDS } from "./audioAnalyzerService.js";
-
+import { audioAnalyzerService, GIBSON_BANDS, extractDominantBands } from "./audioAnalyzerService.js";
 import { ROLES, autoDetectRole } from "../data/roles.js";
 import { computePresetRelativeOffsetDb, resolvePresetTrackVol } from "../data/presets.js";
 import { store, clamp, HALF_H, getTrackBaseY } from "../store.js";
@@ -86,6 +85,9 @@ class AbletonService {
     this._batchQuiet = false;
     this._scanBusy = false;
     this._scanAbort = null;
+    this._meterFlushTimer = null;
+    this._metersDirty = false;
+    this._masterMeterDirty = false;
   }
 
   isDemoMode() {
@@ -187,9 +189,9 @@ class AbletonService {
 
         if (store.scenesAutoEnabled && store.isPlaying && !store.isDryBypass && !this._bankBusy) {
           const rule = store.getActiveSceneForBeat(store.currentSongBeat);
-          if (rule && rule.id !== store.lastSceneRuleId) {
+          if (rule && rule.id !== store.lastSceneRuleId && store.banks[rule.bank]) {
             store.lastSceneRuleId = rule.id;
-            if (store.activeBank !== rule.bank && store.banks[rule.bank]) {
+            if (store.activeBank !== rule.bank) {
               this.applySceneBank(rule.bank);
             }
           }
@@ -222,7 +224,64 @@ class AbletonService {
     }, 1000);
   }
 
+  _stopMeterCoalescer() {
+    if (this._meterFlushTimer !== null) {
+      clearInterval(this._meterFlushTimer);
+      this._meterFlushTimer = null;
+    }
+    this._metersDirty = false;
+    this._masterMeterDirty = false;
+  }
+
+  _startMeterCoalescer() {
+    this._stopMeterCoalescer();
+    if (this.mode !== "ableton") return;
+    // Tasa fija limpia (~30 Hz) para consolidar ráfagas WebSocket de 30–60 pistas
+    this._meterFlushTimer = setInterval(() => this._flushCoalescedMeters(), 33);
+  }
+
+  _flushCoalescedMeters() {
+    if (this.mode !== "ableton" || this._batchQuiet || (typeof document !== "undefined" && document.hidden)) {
+      return;
+    }
+
+    if (this._metersDirty) {
+      this._metersDirty = false;
+      let anyActivated = false;
+      const tracks = store.tracks;
+      for (let i = 0; i < tracks.length; i++) {
+        const item = tracks[i];
+        if (!item._meterDirty) continue;
+        item._meterDirty = false;
+        item._meterL = item._rawMeterL || 0;
+        item._meterR = item._rawMeterR || 0;
+        item.meter = item._meterL > item._meterR ? item._meterL : item._meterR;
+        if (item.isEmpty && item.meter > 0.025) {
+          item.isEmpty = false;
+          anyActivated = true;
+        }
+      }
+      if (anyActivated) store.emit("groups");
+    }
+
+    if (this._masterMeterDirty) {
+      this._masterMeterDirty = false;
+      this.masterTracker.pushMeter(this.masterLeft, this.masterRight);
+      const now = performance.now();
+      if (now - this.lastMasterEmit >= 100) {
+        this.lastMasterEmit = now;
+        store.masterStats.shortTermLufs = this.masterTracker.shortTermLufs;
+        store.masterStats.peakDb = this.masterTracker.peakDb;
+        store.masterStats.clipping = this.masterTracker.clipping;
+        store.masterStats.rawMeterMax = this.masterTracker.rawMeterMax;
+        store.masterStats.crestEstimateDb = this.masterTracker.crestEstimateDb;
+        store.emit("master-meter");
+      }
+    }
+  }
+
   clearListeners() {
+    this._stopMeterCoalescer();
     const jobs = [];
     for (const u of this.unsubs) {
       try {
@@ -524,24 +583,21 @@ class AbletonService {
         if (t.raw.has_audio_output !== false) {
           item._meterL = 0;
           item._meterR = 0;
+          item._rawMeterL = 0;
+          item._rawMeterR = 0;
+          item._meterDirty = false;
           listenerJobs.push(
             t.addListener("output_meter_left", (lvl) => {
               if (this._batchQuiet) return;
-              item._meterL = lvl || 0;
-              item.meter = Math.max(item._meterL, item._meterR);
-              if (item.isEmpty && item.meter > 0.025) {
-                item.isEmpty = false;
-                store.emit("groups");
-              }
+              item._rawMeterL = lvl || 0;
+              item._meterDirty = true;
+              this._metersDirty = true;
             }),
             t.addListener("output_meter_right", (lvl) => {
               if (this._batchQuiet) return;
-              item._meterR = lvl || 0;
-              item.meter = Math.max(item._meterL, item._meterR);
-              if (item.isEmpty && item.meter > 0.025) {
-                item.isEmpty = false;
-                store.emit("groups");
-              }
+              item._rawMeterR = lvl || 0;
+              item._meterDirty = true;
+              this._metersDirty = true;
             })
           );
         }
@@ -593,6 +649,7 @@ class AbletonService {
     store.tracks = nextTracks;
     store.pruneInvalidSelection();
     await Promise.all([this.scanReturnAReverb(), this.bindMasterMeter()]);
+    this._startMeterCoalescer();
     store.emit("tracks-loaded");
     if (Object.values(store.banks).every((b) => !b) && store.tracks.length > 0) {
       store.saveBank("A");
@@ -1534,28 +1591,16 @@ class AbletonService {
       this.masterTracker.reset();
       store.masterStats.connected = true;
 
-      const onSample = () => {
-        if (this._batchQuiet) return;
-        this.masterTracker.pushMeter(this.masterLeft, this.masterRight);
-        const now = performance.now();
-        if (now - this.lastMasterEmit > 110) {
-          this.lastMasterEmit = now;
-          store.masterStats.shortTermLufs = this.masterTracker.shortTermLufs;
-          store.masterStats.peakDb = this.masterTracker.peakDb;
-          store.masterStats.clipping = this.masterTracker.clipping;
-          store.masterStats.rawMeterMax = this.masterTracker.rawMeterMax;
-          store.masterStats.crestEstimateDb = this.masterTracker.crestEstimateDb;
-          store.emit("master-meter");
-        }
-      };
-
       const [uL, uR] = await Promise.all([
         master.addListener("output_meter_left", (v) => {
+          if (this._batchQuiet) return;
           this.masterLeft = v || 0;
-          onSample();
+          this._masterMeterDirty = true;
         }),
         master.addListener("output_meter_right", (v) => {
+          if (this._batchQuiet) return;
           this.masterRight = v || 0;
+          this._masterMeterDirty = true;
         }),
       ]);
       this.unsubs.push(uL, uR);
@@ -2142,18 +2187,21 @@ class AbletonService {
         return;
       }
 
-      if (store.activeBank && store.activeBank !== slot) {
-        store.banks[store.activeBank] = store.captureSnapshot();
-      }
-
+      // Banco vacío: guarda esta nueva versión SIN pisar el banco anterior
       if (!store.banks[slot]) {
         store.saveBank(slot);
         store.emit("bank-saved-flash", slot);
         return;
       }
 
+      // Al alternar entre dos bancos ya cargados, conserva el último ajuste del banco actual
+      if (store.activeBank && store.activeBank !== slot) {
+        store.banks[store.activeBank] = store.captureSnapshot();
+      }
+
       store.pushHistory(store.captureSnapshot());
       store.activeBank = slot;
+      store.lastSceneRuleId = null;
       await this.applySnapshot(store.banks[slot], {
         label: `Cargando Banco ${slot}...`,
         preserveMeta: true,
@@ -2239,6 +2287,7 @@ class AbletonService {
 
   async jumpToBeat(beat) {
     const targetBeat = Math.max(0, Number(beat) || 0);
+    store.lastSceneRuleId = null;
     if (this.mode === "demo") {
       demoService.jumpToBeat(targetBeat);
       return;
@@ -2379,8 +2428,8 @@ class AbletonService {
       { immediate: true, recordHistory: false }
     );
   }
-  // =========================================================================
-  // AUTO-SCAN ESPECTRAL REAL POR PISTA / BUS (v0.0.94)
+// =========================================================================
+  // AUTO-SCAN ESPECTRAL INTELIGENTE (Anti-silencio, Pendientes y Modo Loop)
   // =========================================================================
   isSpectralScanBusy() {
     return Boolean(this._scanBusy);
@@ -2435,6 +2484,12 @@ class AbletonService {
     return store.tracks.filter((t) => !t.isGroup && isEligible(t));
   }
 
+  getPendingAutoScanTargets() {
+    return this.getAutoScanTargets().filter(
+      (t) => !t.measuredProfile || t._lastScanStatus === "silent"
+    );
+  }
+
   async scanTrackSpectral(item, options = {}) {
     if (!item) return { ok: false, reason: "Seleccioná una pista para escanear." };
     if (item.isReference) {
@@ -2455,7 +2510,6 @@ class AbletonService {
     }
     if (onProgress) onProgress(1);
 
-    // Semilla determinista suave por nombre + rol para simular medición real en Modo Demo
     const roleCfg = ROLES[item.role] || ROLES.other;
     const baseHz = 20 * Math.pow(10, clamp((roleCfg.defaultY + HALF_H) / (HALF_H * 2), 0, 1) * 3);
     let hash = 0;
@@ -2476,7 +2530,13 @@ class AbletonService {
       const db = clamp(-16 - octDist * 9.5, -72, -10);
       return {
         key: b.key,
+        label: b.label,
+        shortLabel: b.shortLabel,
+        minHz: b.minHz,
+        maxHz: b.maxHz,
         db,
+        rmsDb: db,
+        peakHz: Math.round(center),
         width: b.maxHz <= 250 ? stereoWidth * 0.25 : stereoWidth,
       };
     });
@@ -2494,6 +2554,7 @@ class AbletonService {
       peakDb: -22 + crestDb,
       avgLufs: -18,
       bands,
+      dominantBands: extractDominantBands(bands),
     };
   }
 
@@ -2501,9 +2562,13 @@ class AbletonService {
     targetTracks,
     {
       autoStartPlay = true,
-      settleMs = 160,
-      captureMs = 900,
-      silenceThresholdDb = -56,
+      settleMs = 170,
+      captureMs = 950,
+      silenceThresholdDb = -26,
+      frameGateDb = -32,
+      minActiveFrames = 3,
+      loopUntilComplete = false,
+      maxLoopPasses = 8,
       onProgress = null,
     } = {}
   ) {
@@ -2535,26 +2600,44 @@ class AbletonService {
     this._scanAbort = abortCtrl;
     const signal = abortCtrl.signal;
 
-    // Snapshot limpio de Solos/Mutes (no ensucia Ctrl+Z)
     const savedSolosMutes = store.tracks.map((t) => ({
       track: t,
       solo: Boolean(t.solo),
       mute: Boolean(t.mute),
     }));
 
+    const maxPasses = loopUntilComplete ? Math.max(1, maxLoopPasses) : 1;
+    const accByTrackId = new Map();
+    if (!useSimulatedDemo) {
+      for (const t of targets) {
+        accByTrackId.set(
+          t.id,
+          audioAnalyzerService.createCaptureAccumulator({
+            silenceThresholdDb,
+            frameGateDb,
+            minActiveFrames,
+          })
+        );
+      }
+    }
+
     let startedPlaybackByScan = false;
     let scannedCount = 0;
     let silentCount = 0;
+    let passesRun = 0;
     let aborted = false;
-    const results = [];
+    const resultsById = new Map();
 
-    const emitProg = (idx, track, trackProgress = 0) => {
-      const total = targets.length;
-      const overall = total > 0 ? clamp((idx + trackProgress) / total, 0, 1) : 1;
+    const emitProg = (passIdx, queueIdx, queueTotal, track, trackProgress = 0) => {
+      const overall = queueTotal > 0 ? clamp((queueIdx + trackProgress) / queueTotal, 0, 1) : 1;
       const payload = {
         active: true,
-        index: idx,
-        total,
+        loopMode: Boolean(loopUntilComplete),
+        pass: passIdx,
+        maxPasses,
+        index: queueIdx,
+        total: queueTotal,
+        totalTargets: targets.length,
         currentTrackId: track?.id || null,
         currentTrackName: track?.name || "",
         progress: overall,
@@ -2582,9 +2665,8 @@ class AbletonService {
 
     try {
       this._setBusy(true, `Auto-Scan espectral (0/${targets.length})...`);
-      emitProg(0, targets[0], 0);
+      emitProg(1, 0, targets.length, targets[0], 0);
 
-      // Asegurar reproducción activa
       if (!store.isPlaying) {
         if (!autoStartPlay) {
           return { ok: false, reason: "Ableton no está reproduciendo. Dale Play e intentá de nuevo." };
@@ -2600,50 +2682,87 @@ class AbletonService {
         await waitSafe(220);
       }
 
-      // Limpiar solos previos para aislar cada pista sin sangrado
       for (const entry of savedSolosMutes) {
         if (entry.track.solo) {
           await this.setSolo(entry.track, false, false);
         }
       }
 
+      let pendingQueue = [...targets];
       let prevSoloed = null;
-      for (let i = 0; i < targets.length; i++) {
-        if (signal.aborted) throw new DOMException("Abortado", "AbortError");
-        const track = targets[i];
 
-        this._setBusy(true, `🎙 Escaneando ${i + 1}/${targets.length}: ${track.name}`);
-        emitProg(i, track, 0);
+      for (let pass = 1; pass <= maxPasses && pendingQueue.length > 0; pass++) {
+        passesRun = pass;
+        const nextPending = [];
 
-        if (prevSoloed && prevSoloed !== track) {
-          await this.setSolo(prevSoloed, false, false);
-        }
-        await this.setSolo(track, true, false);
-        prevSoloed = track;
+        for (let i = 0; i < pendingQueue.length; i++) {
+          if (signal.aborted) throw new DOMException("Abortado", "AbortError");
+          const track = pendingQueue[i];
 
-        const profile = useSimulatedDemo
-          ? await this._simulateDemoSpectralProfile(track, {
-              durationMs: 320,
-              signal,
-              onProgress: (p) => emitProg(i, track, p),
-            })
-          : await audioAnalyzerService.captureAverageProfile({
-              settleMs,
-              durationMs: captureMs,
-              silenceThresholdDb,
-              signal,
-              onProgress: (p) => emitProg(i, track, p),
+          const passPrefix = loopUntilComplete ? `🔁 P${pass} · ` : "🎙 ";
+          this._setBusy(true, `${passPrefix}${i + 1}/${pendingQueue.length}: ${track.name}`);
+          emitProg(pass, i, pendingQueue.length, track, 0);
+
+          if (prevSoloed && prevSoloed !== track) {
+            await this.setSolo(prevSoloed, false, false);
+          }
+          if (prevSoloed !== track) {
+            await this.setSolo(track, true, false);
+            prevSoloed = track;
+          }
+
+          const acc = accByTrackId.get(track.id) || null;
+          const profile = useSimulatedDemo
+            ? await this._simulateDemoSpectralProfile(track, {
+                durationMs: 320,
+                signal,
+                onProgress: (p) => emitProg(pass, i, pendingQueue.length, track, p),
+              })
+            : await audioAnalyzerService.captureAverageProfile({
+                settleMs,
+                durationMs: captureMs,
+                silenceThresholdDb,
+                frameGateDb,
+                minActiveFrames,
+                accumulator: acc,
+                signal,
+                onProgress: (p) => emitProg(pass, i, pendingQueue.length, track, p),
+              });
+
+          if (profile.ok && !profile.silent) {
+            store.setTrackMeasuredProfile(track.id, profile, { applyY: true });
+            scannedCount += 1;
+            resultsById.set(track.id, {
+              trackId: track.id,
+              name: track.name,
+              status: "measured",
+              centroidHz: Math.round(profile.centroidHz),
             });
+          } else {
+            // Nunca pisa una medición previa válida
+            track._lastScanStatus = track.measuredProfile ? "silent-kept" : "silent";
+            store.emit("track-measured", track);
+            nextPending.push(track);
+            resultsById.set(track.id, {
+              trackId: track.id,
+              name: track.name,
+              status: track._lastScanStatus,
+              peakDb: profile.peakDb,
+              sampleCount: profile.sampleCount || 0,
+            });
+          }
+        }
 
-        if (profile.ok && !profile.silent) {
-          store.setTrackMeasuredProfile(track.id, profile, { applyY: true });
-          scannedCount += 1;
-          results.push({ trackId: track.id, name: track.name, status: "measured", centroidHz: Math.round(profile.centroidHz) });
-        } else {
-          // No pisa datos previos si ya tenía medición
-          track._lastScanStatus = track.measuredProfile ? "silent-kept" : "silent";
-          silentCount += 1;
-          results.push({ trackId: track.id, name: track.name, status: "silent" });
+        pendingQueue = nextPending;
+        silentCount = pendingQueue.length;
+
+        // Breve respiro sin solo entre pasadas de Loop mientras avanza la canción
+        if (loopUntilComplete && pendingQueue.length > 0 && pass < maxPasses) {
+          if (prevSoloed) {
+            await this.setSolo(prevSoloed, false, false);
+            prevSoloed = null;
+          }
+          await waitSafe(350);
         }
       }
 
@@ -2651,10 +2770,12 @@ class AbletonService {
         ok: true,
         aborted: false,
         simulated: useSimulatedDemo,
+        loopMode: Boolean(loopUntilComplete),
+        passesRun,
         total: targets.length,
         scannedCount,
         silentCount,
-        results,
+        results: Array.from(resultsById.values()),
       };
     } catch (err) {
       if (err?.name === "AbortError") {
@@ -2662,10 +2783,12 @@ class AbletonService {
         return {
           ok: false,
           aborted: true,
+          loopMode: Boolean(loopUntilComplete),
+          passesRun,
           total: targets.length,
           scannedCount,
           silentCount,
-          results,
+          results: Array.from(resultsById.values()),
           reason: "Auto-Scan cancelado por el usuario.",
         };
       }
@@ -2679,7 +2802,6 @@ class AbletonService {
         reason: err?.message || "Error inesperado durante el Auto-Scan.",
       };
     } finally {
-      // Restaurar exactamente los Solos y Mutes previos (sin ensuciar Ctrl+Z)
       for (const entry of savedSolosMutes) {
         const t = entry.track;
         if (Boolean(t.solo) !== entry.solo) {
@@ -2703,6 +2825,9 @@ class AbletonService {
       this._setBusy(false, "");
       store.setAutoScanState({
         active: false,
+        loopMode: Boolean(loopUntilComplete),
+        pass: passesRun,
+        maxPasses,
         index: targets.length,
         total: targets.length,
         currentTrackId: null,

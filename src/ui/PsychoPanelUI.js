@@ -46,6 +46,7 @@ export class PsychoPanelUI {
 
     // Estado Audio Real & Comparativa REF
     this._matchRefLevel = true;
+    this._autoScanLoop = false;
     this._capturingRef = false;
     this._lastTextUpdateAt = 0;
     this._displayCurve = new Float32Array(48).fill(-90);
@@ -120,6 +121,7 @@ export class PsychoPanelUI {
       this._drawRtaCanvas();
     });
     store.on("autoscan-state", (st) => this._syncAutoScanUI(st));
+    store.on("track-measured", () => this._syncAutoScanUI());
     store.on("macro-changed", () => this._syncAutoScanUI());
     store.on("tracks-loaded", () => this._syncAutoScanUI());
     store.on("groups", () => this._syncAutoScanUI());
@@ -177,9 +179,17 @@ export class PsychoPanelUI {
       <div id="psycho-ref-summary" class="ref-summary-bar hidden"></div>
 
       <div id="psycho-autoscan-bar" class="autoscan-bar">
-        <button type="button" id="btn-autoscan-active" class="mini-btn primary-soft" title="Solea una por una las pistas activas visibles (o el Stem expandido) para medir su espectro y ancho M/S reales">
-          🎙 Auto-Scan Activo
-        </button>
+        <div id="psycho-autoscan-controls" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;width:100%;">
+          <button type="button" id="btn-autoscan-active" class="mini-btn primary-soft" style="flex:1 1 auto;" title="Solea una por una las pistas activas visibles (o el Stem expandido) para medir su espectro y ancho M/S reales (umbral > -26 dBFS)">
+            🎙 Auto-Scan Activo
+          </button>
+          <button type="button" id="btn-autoscan-pending" class="mini-btn hidden" title="Escanea solo las pistas que quedaron en silencio o todavía no fueron medidas (ideal al pasar al estribillo)">
+            🎙 Re-escanear pendientes
+          </button>
+          <button type="button" id="btn-autoscan-loop" class="mini-btn" title="Auto-Scan en Loop: repite automáticamente sobre pistas en silencio acumulando frames activos hasta completar">
+            🔁 Loop
+          </button>
+        </div>
         <div id="psycho-autoscan-progress" class="autoscan-progress-wrap hidden">
           <div class="autoscan-progress-top">
             <span id="autoscan-progress-label" class="autoscan-progress-label">Escaneando...</span>
@@ -218,20 +228,23 @@ export class PsychoPanelUI {
     this.refSummaryEl = sec.querySelector("#psycho-ref-summary");
     this.liveOffNoteEl = sec.querySelector("#psycho-live-off-note");
 
+    this.autoScanControlsEl = sec.querySelector("#psycho-autoscan-controls");
     this.btnAutoScanActive = sec.querySelector("#btn-autoscan-active");
+    this.btnAutoScanPending = sec.querySelector("#btn-autoscan-pending");
+    this.btnAutoScanLoop = sec.querySelector("#btn-autoscan-loop");
     this.autoScanProgressEl = sec.querySelector("#psycho-autoscan-progress");
     this.autoScanProgressLabel = sec.querySelector("#autoscan-progress-label");
     this.autoScanProgressFill = sec.querySelector("#autoscan-progress-fill");
     this.btnAutoScanCancel = sec.querySelector("#btn-autoscan-cancel");
 
-    this.btnAutoScanActive.addEventListener("click", async () => {
-      this.btnAutoScanActive.blur();
-      const targets = abletonService.getAutoScanTargets();
+    const runAutoScan = async (targets, modeLabel = "Auto-Scan") => {
       if (targets.length === 0) {
-        this._showRefFeedback("No hay pistas activas visibles para escanear.", true);
+        this._showRefFeedback("No hay pistas activas pendientes para escanear.", true);
         return;
       }
-      const res = await abletonService.scanTracksSpectral(targets);
+      const res = await abletonService.scanTracksSpectral(targets, {
+        loopUntilComplete: this._autoScanLoop,
+      });
       if (res.aborted) {
         this._showRefFeedback(
           `Scan cancelado (${res.scannedCount} medida(s) guardada(s), Solos restaurados).`,
@@ -241,9 +254,29 @@ export class PsychoPanelUI {
         this._showRefFeedback(res.reason || "No se pudo iniciar el Auto-Scan.", true);
       } else {
         const simTag = res.simulated ? " (Demo)" : "";
-        const silPart = res.silentCount > 0 ? ` · ${res.silentCount} en silencio` : "";
-        this._showRefFeedback(`✓ Auto-Scan${simTag}: ${res.scannedCount}/${res.total} pistas medidas${silPart}`, false);
+        const passPart = res.loopMode && res.passesRun > 1 ? ` · ${res.passesRun} pasadas` : "";
+        const silPart = res.silentCount > 0 ? ` · ${res.silentCount} en silencio (pendientes)` : "";
+        this._showRefFeedback(
+          `✓ ${modeLabel}${simTag}: ${res.scannedCount}/${res.total} medidas${passPart}${silPart}`,
+          res.silentCount > 0 && res.scannedCount === 0
+        );
       }
+    };
+
+    this.btnAutoScanActive.addEventListener("click", async () => {
+      this.btnAutoScanActive.blur();
+      await runAutoScan(abletonService.getAutoScanTargets(), "Auto-Scan");
+    });
+
+    this.btnAutoScanPending.addEventListener("click", async () => {
+      this.btnAutoScanPending.blur();
+      await runAutoScan(abletonService.getPendingAutoScanTargets(), "Pendientes");
+    });
+
+    this.btnAutoScanLoop.addEventListener("click", () => {
+      this.btnAutoScanLoop.blur();
+      this._autoScanLoop = !this._autoScanLoop;
+      this._syncAutoScanUI();
     });
 
     this.btnAutoScanCancel.addEventListener("click", () => {
@@ -431,19 +464,27 @@ export class PsychoPanelUI {
     const st = state || store.autoScanState || {};
     const active = Boolean(st.active);
 
-    this.btnAutoScanActive.classList.toggle("hidden", active);
+    if (this.autoScanControlsEl) {
+      this.autoScanControlsEl.classList.toggle("hidden", active);
+    } else {
+      this.btnAutoScanActive.classList.toggle("hidden", active);
+    }
     this.autoScanProgressEl.classList.toggle("hidden", !active);
 
     if (active) {
       const pct = Math.round(clamp((st.progress || 0) * 100, 0, 100));
       const curNum = Math.min((st.index || 0) + 1, st.total || 1);
-      this.autoScanProgressLabel.textContent = `🎙 ${curNum}/${st.total || 1} · ${st.currentTrackName || "..."}`;
+      const prefix = st.loopMode ? `🔁 P${st.pass || 1} · ` : "🎙 ";
+      this.autoScanProgressLabel.textContent = `${prefix}${curNum}/${st.total || 1} · ${st.currentTrackName || "..."}`;
       this.autoScanProgressFill.style.width = `${pct}%`;
       return;
     }
 
     const targets = abletonService.getAutoScanTargets();
+    const pending = abletonService.getPendingAutoScanTargets();
     const measuredCount = targets.filter((t) => Boolean(t.measuredProfile)).length;
+    const silentCount = targets.filter((t) => !t.measuredProfile && t._lastScanStatus === "silent").length;
+
     const scopeLabel =
       store.viewMode === "macro" && store.expandedMacroId
         ? "Auto-Scan Stem"
@@ -451,6 +492,18 @@ export class PsychoPanelUI {
     const meta = targets.length > 0 ? ` (${measuredCount}/${targets.length})` : "";
     this.btnAutoScanActive.textContent = `🎙 ${scopeLabel}${meta}`;
     this.btnAutoScanActive.disabled = targets.length === 0;
+
+    if (this.btnAutoScanPending) {
+      const showPending = pending.length > 0 && (measuredCount > 0 || silentCount > 0);
+      this.btnAutoScanPending.classList.toggle("hidden", !showPending);
+      this.btnAutoScanPending.textContent = `🎙 Re-escanear pendientes (${pending.length})`;
+      this.btnAutoScanPending.disabled = pending.length === 0;
+    }
+
+    if (this.btnAutoScanLoop) {
+      this.btnAutoScanLoop.classList.toggle("active-toggle", this._autoScanLoop);
+      this.btnAutoScanLoop.textContent = this._autoScanLoop ? "🔁 Loop ON" : "🔁 Loop";
+    }
   }
   _computeRefOffsetDb(metrics) {
     const ref = store.refProfile;
@@ -961,14 +1014,23 @@ export class PsychoPanelUI {
       const headerBtn = document.createElement("button");
       headerBtn.type = "button";
       headerBtn.className = "collision-item";
-      headerBtn.title = "Clic para seleccionar ambas partes";
 
       const tags = [];
+      if (c.fromMeasuredBands && Array.isArray(c.conflictBands) && c.conflictBands.length > 0) {
+        tags.push(`🎙 ${c.conflictBands.slice(0, 2).map((b) => b.shortLabel).join("+")}`);
+      }
       if (c.isCrossStem) tags.push("vs Stem");
       if (c.isLowMud) tags.push("Barro");
       else if (c.isUpward) tags.push("Upward");
       if (c.involvesAmbience) tags.push("Amb/FX");
       const tagStr = tags.length > 0 ? ` · ${tags.join("/")}` : "";
+
+      if (c.fromMeasuredBands && Array.isArray(c.conflictBands) && c.conflictBands.length > 0) {
+        const lines = c.conflictBands.map((b) => `• ${b.label} (~${formatFreq(b.freqHz)}): +${b.maskingDb} dB`);
+        headerBtn.title = `Choque medido en 7 bandas:\n${lines.join("\n")}\nClic para seleccionar ambas partes`;
+      } else {
+        headerBtn.title = "Clic para seleccionar ambas partes";
+      }
 
       const namesSpan = document.createElement("span");
       namesSpan.className = "col-names";

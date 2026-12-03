@@ -319,15 +319,24 @@ const sidebar = new SidebarUI({
   onTrackVisualChanged: (item) => {
     if (item) stage.updateOrb(item);
     else stage.updateAllOrbs();
-    runMixAnalysis();
+    scheduleMixAnalysis();
   },
   onOrbLabelChanged: (item) => stage.rebuildOrbLabel(item),
 });
-
 const psychoPanel = new PsychoPanelUI();
 
+let _mixAnalysisTimer = null;
+let _lastMixAnalysisAt = 0;
+const MIX_ANALYSIS_THROTTLE_MS = 110; // ~9 Hz durante drag/cambios continuos
+
 function runMixAnalysis(forceUI = false) {
+  if (_mixAnalysisTimer !== null) {
+    clearTimeout(_mixAnalysisTimer);
+    _mixAnalysisTimer = null;
+  }
   if (store.viewMode === "eq") return;
+  stage.flushDirty();
+  _lastMixAnalysisAt = performance.now();
   const isMacro = store.viewMode === "macro";
   const macroData = isMacro ? store.getMacroNodes() : null;
   store.mixAnalysis = analyzeMixSpace(
@@ -346,6 +355,22 @@ function runMixAnalysis(forceUI = false) {
   );
   stage.updateCollisions(store.mixAnalysis.collisions);
   psychoPanel.updateAnalysis(forceUI);
+}
+
+function scheduleMixAnalysis(forceUI = false) {
+  if (store.viewMode === "eq") return;
+  const now = performance.now();
+  const elapsed = now - _lastMixAnalysisAt;
+  if (elapsed >= MIX_ANALYSIS_THROTTLE_MS) {
+    runMixAnalysis(forceUI);
+    return;
+  }
+  if (_mixAnalysisTimer === null) {
+    _mixAnalysisTimer = setTimeout(() => {
+      _mixAnalysisTimer = null;
+      runMixAnalysis(forceUI);
+    }, MIX_ANALYSIS_THROTTLE_MS - elapsed);
+  }
 }
 
 function bindCollidingRivalsEq(item) {
@@ -455,6 +480,7 @@ store.on("bank-saved-flash", (slot) => {
 store.on("flash-changed", () => hud.syncFlashUI());
 
 store.on("settings", (s) => {
+  stage.applyQualityIfNeeded(s.graphicsQuality || "balanced");
   stage.applySkin(s.skin);
   stage.applyStageSettings();
   hud.syncSettingsUI();
@@ -464,7 +490,7 @@ store.on("settings", (s) => {
   sidebar.renderTrackList();
   presetsModal.refreshMeta();
   settingsModal.syncFromStore();
-  runMixAnalysis();
+  scheduleMixAnalysis();
 });
 store.on("tracks-loaded", () => {
   stage.rebuildOrbs();
@@ -480,10 +506,10 @@ store.on("tracks-loaded", () => {
 });
 
 store.on("track-changed", (item) => {
-  if (item) stage.updateOrb(item);
-  else stage.updateAllOrbs();
+  if (item) stage.markDirty({ orbId: item.id, cluster: true });
+  else stage.markDirty({ allOrbs: true });
   sidebar.updateInspector();
-  runMixAnalysis();
+  scheduleMixAnalysis();
 });
 
 store.on("track-renamed", (item) => {
@@ -575,9 +601,9 @@ store.on("macro-changed", (expandedId) => {
 store.on("request-ab-ref-toggle", () => performToggleAbRef());
 
 store.on("eq-changed", () => {
-  stage.eqWindow.sync();
+  stage.markDirty({ eq: true });
   hud.syncViewModeUI();
-  if (store.viewMode !== "eq") runMixAnalysis();
+  if (store.viewMode !== "eq") scheduleMixAnalysis();
 });
 
 store.on("request-mix-analysis", () => {
@@ -585,6 +611,7 @@ store.on("request-mix-analysis", () => {
 });
 
 store.on("groups", () => {
+  stage.markDirty({ allOrbs: true, macro: true });
   sidebar.renderGroupsBar();
   sidebar.renderTrackList();
   sidebar.updateInspector();
@@ -593,7 +620,7 @@ store.on("groups", () => {
 store.on("reverb-changed", () => {
   sidebar.updateReverbUI();
   stage.updateAllOrbs();
-  runMixAnalysis();
+  scheduleMixAnalysis();
 });
 
 store.on("snapshot-applied", () => {

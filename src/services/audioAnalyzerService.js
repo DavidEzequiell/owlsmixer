@@ -16,7 +16,15 @@ const FFT_SIZE_K = 2048;
 const SPECTRUM_POINTS = 48;
 const SILENCE_PEAK_DB = -62;
 const SILENCE_HOLD_MS = 850;
-const TICK_INTERVAL_MS = 50; // ~20 fps (suave para RTA/vúmetros, ~40% menos carga CPU)
+const TICK_INTERVAL_MS = 50; // ~20 fps
+const LUFS_RING_CAPACITY = 96; // > 4.5s a 20 fps
+
+// Corrección analítica exacta de ventana Blackman (W3C Web Audio AnalyserNode: a0=0.42, a1=0.5, a2=0.08)
+// W2 = 0.42^2 + 0.5^2/2 + 0.08^2/2 = 0.3046 -> espectro unilateral = 2 / W2 = 6.565988 (+8.1730 dB)
+const BLACKMAN_W2 = 0.42 * 0.42 + 0.5 * 0.5 * 0.5 + 0.08 * 0.08 * 0.5;
+const FFT_ONE_SIDED_POWER_CORR = 2 / BLACKMAN_W2;
+const NOMINAL_LOG_STEP_RATIO = Math.pow(20000 / 20, 0.5 / (SPECTRUM_POINTS - 1));
+const NOMINAL_LOG_BAND_OCTAVES = Math.log2(NOMINAL_LOG_STEP_RATIO * NOMINAL_LOG_STEP_RATIO);
 
 function linToDb(v) {
   if (!Number.isFinite(v) || v <= 1e-7) return -Infinity;
@@ -29,8 +37,70 @@ function powerToDb(p) {
 }
 
 function dbToPower(db) {
-  if (!Number.isFinite(db) || db <= -100) return 0;
+  if (!Number.isFinite(db) || db <= -110) return 0;
   return Math.pow(10, db / 10);
+}
+
+/**
+ * Curva perceptual calibrada en dB para el centroide en Eje Y:
+ * - Protege <100 Hz (caída muy suave para que Kick/Bajo/808 sigan abajo)
+ * - Pendiente log suave en medios + resonancia de oído humano ISO-226 en 2–5 kHz (~+8.2 dB)
+ * - Rolloff suave por encima de 8 kHz
+ */
+export function computePerceptualWeightDb(freqHz) {
+  const f = clamp(freqHz, 20, 20000);
+  const octFrom100 = Math.log2(f / 100);
+  const tilt = octFrom100 >= 0
+    ? Math.min(6.2, octFrom100 * 1.55)
+    : Math.max(-2.2, octFrom100 * 0.85);
+  const presDist = Math.log2(f / 3200);
+  const presenceBump = 2.0 * Math.exp(-0.5 * (presDist / 1.15) * (presDist / 1.15));
+  const airRoll = f > 8000 ? -2.8 * Math.log2(f / 8000) : 0;
+  return tilt + presenceBump + airRoll;
+}
+
+/**
+ * Extrae las bandas dominantes reales (hasta 3) priorizando banda principal y picos locales
+ * separados (ej. caja con cuerpo en ~200 Hz y brillo en ~4 kHz).
+ */
+export function extractDominantBands(bands, { maxCount = 3, windowDb = 6.5, minDb = -68 } = {}) {
+  if (!Array.isArray(bands) || bands.length === 0) return [];
+  let maxDb = -Infinity;
+  for (let i = 0; i < bands.length; i++) {
+    const db = bands[i]?.db;
+    if (Number.isFinite(db) && db > maxDb) maxDb = db;
+  }
+  if (!Number.isFinite(maxDb) || maxDb < minDb) return [];
+
+  const threshold = Math.max(minDb, maxDb - windowDb);
+  const candidates = [];
+  for (let i = 0; i < bands.length; i++) {
+    const b = bands[i];
+    if (!b || !Number.isFinite(b.db) || b.db < threshold) continue;
+    const prevDb = i > 0 && Number.isFinite(bands[i - 1].db) ? bands[i - 1].db : -Infinity;
+    const nextDb = i < bands.length - 1 && Number.isFinite(bands[i + 1].db) ? bands[i + 1].db : -Infinity;
+    const isLocalPeak = b.db >= prevDb - 0.35 && b.db >= nextDb - 0.35;
+    candidates.push({
+      key: b.key,
+      label: b.label,
+      shortLabel: b.shortLabel,
+      db: Math.round(b.db * 10) / 10,
+      peakHz: Math.round(b.peakHz || Math.sqrt(b.minHz * b.maxHz)),
+      relDb: Math.round((b.db - maxDb) * 10) / 10,
+      isLocalPeak,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    if (a.relDb === 0 && b.relDb !== 0) return -1;
+    if (b.relDb === 0 && a.relDb !== 0) return 1;
+    if (a.isLocalPeak !== b.isLocalPeak && Math.abs(a.db - b.db) < 3.0) {
+      return a.isLocalPeak ? -1 : 1;
+    }
+    return b.db - a.db;
+  });
+
+  return candidates.slice(0, maxCount).map(({ isLocalPeak, ...rest }) => rest);
 }
 
 function buildEmptyBands() {
@@ -42,6 +112,8 @@ function buildEmptyBands() {
     maxHz: b.maxHz,
     color: b.color,
     db: -100,
+    rmsDb: -100,
+    peakHz: Math.round(Math.sqrt(b.minHz * b.maxHz)),
     norm: 0,
     width: 0,
   }));
@@ -63,6 +135,7 @@ const LOG_SPECTRUM_FREQS = buildLogFrequencies(SPECTRUM_POINTS, 20, 20000);
 function buildEmptySpectrum() {
   return LOG_SPECTRUM_FREQS.map((freqHz) => ({
     freqHz,
+    effFreqHz: freqHz,
     db: -100,
     norm: 0,
     width: 0,
@@ -85,7 +158,178 @@ function createEmptyMetrics() {
     centroidHz: 0,
     spreadOctaves: 0,
     bands: buildEmptyBands(),
+    dominantBands: [],
     spectrumLog: buildEmptySpectrum(),
+  };
+}
+
+/**
+ * Rango fraccional exacto sobre bins FFT:
+ * Cada bin i cubre [(i - 0.5) * binHz, (i + 0.5) * binHz].
+ * Elimina doble conteo en bordes y distorsión en Sub/Graves.
+ */
+function buildFractionalBinRange(fLo, fHi, binHz, maxIdx) {
+  const nyquistSafe = (maxIdx + 0.5) * binHz;
+  const loHz = clamp(fLo, 0.5 * binHz, nyquistSafe - 0.01);
+  const hiHz = clamp(fHi, loHz + 0.01, nyquistSafe);
+
+  const start = clamp(Math.floor(loHz / binHz + 0.5), 1, maxIdx);
+  const end = clamp(Math.floor(hiHz / binHz + 0.5), start, maxIdx);
+
+  if (start === end) {
+    const bLo = Math.max(loHz, (start - 0.5) * binHz);
+    const bHi = Math.min(hiHz, (start + 0.5) * binHz);
+    return {
+      start,
+      end,
+      startWeight: Math.max(0, (bHi - bLo) / binHz),
+      endWeight: 0,
+      actualOctaves: Math.max(1e-4, Math.log2(hiHz / loHz)),
+    };
+  }
+
+  const firstHi = (start + 0.5) * binHz;
+  const firstLo = Math.max(loHz, (start - 0.5) * binHz);
+  const lastLo = (end - 0.5) * binHz;
+  const lastHi = Math.min(hiHz, (end + 0.5) * binHz);
+
+  return {
+    start,
+    end,
+    startWeight: Math.max(0, (firstHi - firstLo) / binHz),
+    endWeight: Math.max(0, (lastHi - lastLo) / binHz),
+    actualOctaves: Math.max(1e-4, Math.log2(hiHz / loHz)),
+  };
+}
+
+function integrateFractionalPower(powBuf, range) {
+  if (range.start === range.end) {
+    return powBuf[range.start] * range.startWeight;
+  }
+  let sum = powBuf[range.start] * range.startWeight + powBuf[range.end] * range.endWeight;
+  for (let i = range.start + 1; i < range.end; i++) {
+    sum += powBuf[i];
+  }
+  return sum;
+}
+
+// =========================================================================
+// UTILIDADES DSP PURAS PARA AUTO-CALIBRACIÓN INTERNA (SIN DEPENDENCIAS)
+// =========================================================================
+function radix2FFT(re, im, inverse = false) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      let tmp = re[i]; re[i] = re[j]; re[j] = tmp;
+      tmp = im[i]; im[i] = im[j]; im[j] = tmp;
+    }
+  }
+  const sign = inverse ? 1 : -1;
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (sign * 2 * Math.PI) / len;
+    const wLenRe = Math.cos(ang);
+    const wLenIm = Math.sin(ang);
+    const half = len >> 1;
+    for (let i = 0; i < n; i += len) {
+      let wRe = 1;
+      let wIm = 0;
+      for (let j = 0; j < half; j++) {
+        const uRe = re[i + j];
+        const uIm = im[i + j];
+        const vRe = re[i + j + half] * wRe - im[i + j + half] * wIm;
+        const vIm = re[i + j + half] * wIm + im[i + j + half] * wRe;
+        re[i + j] = uRe + vRe;
+        im[i + j] = uIm + vIm;
+        re[i + j + half] = uRe - vRe;
+        im[i + j + half] = uIm - vIm;
+        const nextWRe = wRe * wLenRe - wIm * wLenIm;
+        wIm = wRe * wLenIm + wIm * wLenRe;
+        wRe = nextWRe;
+      }
+    }
+  }
+  if (inverse) {
+    const invN = 1 / n;
+    for (let i = 0; i < n; i++) {
+      re[i] *= invN;
+      im[i] *= invN;
+    }
+  }
+}
+
+function computeAnalyserBlackmanDb(timeSamples, outFreqDb) {
+  const n = timeSamples.length;
+  const re = new Float64Array(n);
+  const im = new Float64Array(n);
+  const twoPiOverN = (2 * Math.PI) / n;
+  for (let i = 0; i < n; i++) {
+    const w = 0.42 - 0.5 * Math.cos(twoPiOverN * i) + 0.08 * Math.cos(2 * twoPiOverN * i);
+    re[i] = timeSamples[i] * w;
+  }
+  radix2FFT(re, im, false);
+  const bins = n >> 1;
+  const invN = 1 / n;
+  for (let k = 0; k < bins; k++) {
+    const mag = Math.hypot(re[k], im[k]) * invN;
+    outFreqDb[k] = mag > 1e-12 ? 20 * Math.log10(mag) : -240;
+  }
+}
+
+function applyKWeightingBiquads(samples, sampleRate) {
+  // Exacto a makeKChain(): High-Shelf +4 dB @ 1681.97 Hz (S=1) + High-Pass @ 38.13 Hz (Q=0.5)
+  const makeShelf = () => {
+    const A = Math.pow(10, 4.0 / 40);
+    const w0 = (2 * Math.PI * 1681.97) / sampleRate;
+    const cosW = Math.cos(w0);
+    const sinW = Math.sin(w0);
+    const alpha = sinW * Math.SQRT1_2;
+    const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
+    const a0 = (A + 1) - (A - 1) * cosW + twoSqrtAAlpha;
+    return {
+      b0: (A * ((A + 1) + (A - 1) * cosW + twoSqrtAAlpha)) / a0,
+      b1: (-2 * A * ((A - 1) + (A + 1) * cosW)) / a0,
+      b2: (A * ((A + 1) + (A - 1) * cosW - twoSqrtAAlpha)) / a0,
+      a1: (2 * ((A - 1) - (A + 1) * cosW)) / a0,
+      a2: ((A + 1) - (A - 1) * cosW - twoSqrtAAlpha) / a0,
+    };
+  };
+  const makeHp = () => {
+    const w0 = (2 * Math.PI * 38.13) / sampleRate;
+    const cosW = Math.cos(w0);
+    const sinW = Math.sin(w0);
+    const alpha = sinW / (2 * 0.5);
+    const a0 = 1 + alpha;
+    return {
+      b0: ((1 + cosW) * 0.5) / a0,
+      b1: (-(1 + cosW)) / a0,
+      b2: ((1 + cosW) * 0.5) / a0,
+      a1: (-2 * cosW) / a0,
+      a2: (1 - alpha) / a0,
+    };
+  };
+  const runBiquad = (input, c) => {
+    const out = new Float32Array(input.length);
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < input.length; i++) {
+      const x0 = input[i];
+      const y0 = c.b0 * x0 + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+      out[i] = y0;
+      x2 = x1; x1 = x0;
+      y2 = y1; y1 = y0;
+    }
+    return out;
+  };
+  return runBiquad(runBiquad(samples, makeShelf()), makeHp());
+}
+
+function makeSeededRng(seed = 1337) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 4294967296;
   };
 }
 
@@ -111,25 +355,51 @@ class AudioAnalyzerService {
 
     this._rafId = null;
     this._lastTickAt = 0;
-    this._lufsRing = [];
+
+    // Ring buffer circular Zero-GC para LUFS Momentary (400ms) y Short-Term (3000ms)
+    this._lufsRingT = new Float64Array(LUFS_RING_CAPACITY);
+    this._lufsRingVal = new Float64Array(LUFS_RING_CAPACITY);
+    this._lufsHead = 0;
+    this._lufsCount = 0;
+
     this._smoothCrest = 0;
     this._smoothCorr = 1;
     this._smoothWidth = 0;
     this._peakHoldL = -Infinity;
     this._peakHoldR = -Infinity;
 
-    // Buffers reutilizables
-    this._bufTimeL = null;
-    this._bufTimeR = null;
-    this._bufTimeKL = null;
-    this._bufTimeKR = null;
-    this._bufFreqL = null;
-    this._bufFreqR = null;
-    this._bufFreqM = null;
-    this._bufFreqS = null;
+    // Buffers reutilizables Zero-GC
+    this._bufTimeL = new Float32Array(FFT_SIZE_MAIN);
+    this._bufTimeR = new Float32Array(FFT_SIZE_MAIN);
+    this._bufTimeKL = new Float32Array(FFT_SIZE_K);
+    this._bufTimeKR = new Float32Array(FFT_SIZE_K);
+    this._bufFreqL = new Float32Array(FFT_SIZE_MAIN >> 1);
+    this._bufFreqR = new Float32Array(FFT_SIZE_MAIN >> 1);
+    this._bufFreqM = new Float32Array(FFT_SIZE_MS >> 1);
+    this._bufFreqS = new Float32Array(FFT_SIZE_MS >> 1);
+
+    // Buffers scratch de potencia lineal (convierte dB->P una sola vez por bin)
+    this._bufPowMain = new Float32Array(FFT_SIZE_MAIN >> 1);
+    this._bufPowM = new Float32Array(FFT_SIZE_MS >> 1);
+    this._bufPowS = new Float32Array(FFT_SIZE_MS >> 1);
+
+    // Scratch para centroide perceptual sobre los 48 puntos constant-Q
+    this._scratchSpecPow = new Float64Array(SPECTRUM_POINTS);
+    this._scratchSpecDb = new Float64Array(SPECTRUM_POINTS);
+    this._scratchSpecEffFreq = new Float64Array(SPECTRUM_POINTS);
+
+    // Pool de salida reutilizable Zero-GC
+    this._poolBands = buildEmptyBands();
+    this._poolSpectrum = buildEmptySpectrum();
+    this._poolMetrics = createEmptyMetrics();
+    this._poolMetrics.bands = this._poolBands;
+    this._poolMetrics.spectrumLog = this._poolSpectrum;
 
     this._bandSpecs = [];
     this._logSpecs = [];
+    this._mainBinHz = 48000 / FFT_SIZE_MAIN;
+    this._precomputeBinMaps(48000);
+
     this._devices = [];
     this._activeCaptures = 0;
 
@@ -291,47 +561,65 @@ class AudioAnalyzerService {
     this.kAnalyserL = kL.analyser;
     this.kAnalyserR = kR.analyser;
 
-    this._bufTimeL = new Float32Array(FFT_SIZE_MAIN);
-    this._bufTimeR = new Float32Array(FFT_SIZE_MAIN);
-    this._bufTimeKL = new Float32Array(FFT_SIZE_K);
-    this._bufTimeKR = new Float32Array(FFT_SIZE_K);
-    this._bufFreqL = new Float32Array(analyserL.frequencyBinCount);
-    this._bufFreqR = new Float32Array(analyserR.frequencyBinCount);
-    this._bufFreqM = new Float32Array(analyserM.frequencyBinCount);
-    this._bufFreqS = new Float32Array(analyserS.frequencyBinCount);
+    // Reutiliza los buffers existentes si ya coinciden en tamaño
+    if (this._bufFreqL.length !== analyserL.frequencyBinCount) {
+      this._bufFreqL = new Float32Array(analyserL.frequencyBinCount);
+      this._bufFreqR = new Float32Array(analyserR.frequencyBinCount);
+      this._bufPowMain = new Float32Array(analyserL.frequencyBinCount);
+    }
+    if (this._bufFreqM.length !== analyserM.frequencyBinCount) {
+      this._bufFreqM = new Float32Array(analyserM.frequencyBinCount);
+      this._bufFreqS = new Float32Array(analyserS.frequencyBinCount);
+      this._bufPowM = new Float32Array(analyserM.frequencyBinCount);
+      this._bufPowS = new Float32Array(analyserS.frequencyBinCount);
+    }
 
     this._precomputeBinMaps(ctx.sampleRate);
   }
 
-  _precomputeBinMaps(sampleRate) {
+  _buildBinMapsForSampleRate(sampleRate) {
     const mainBinHz = sampleRate / FFT_SIZE_MAIN;
     const msBinHz = sampleRate / FFT_SIZE_MS;
-    const mainMaxIdx = FFT_SIZE_MAIN / 2 - 1;
-    const msMaxIdx = FFT_SIZE_MS / 2 - 1;
+    const mainMaxIdx = (FFT_SIZE_MAIN >> 1) - 1;
+    const msMaxIdx = (FFT_SIZE_MS >> 1) - 1;
 
-    this._bandSpecs = GIBSON_BANDS.map((b) => {
-      const startMain = clamp(Math.floor(b.minHz / mainBinHz), 1, mainMaxIdx);
-      const endMain = clamp(Math.ceil(b.maxHz / mainBinHz), startMain, mainMaxIdx);
-      const startMs = clamp(Math.floor(b.minHz / msBinHz), 1, msMaxIdx);
-      const endMs = clamp(Math.ceil(b.maxHz / msBinHz), startMs, msMaxIdx);
-      const octaves = Math.max(0.25, Math.log2(b.maxHz / b.minHz));
-      return { ...b, startMain, endMain, startMs, endMs, octaves };
+    const bandSpecs = GIBSON_BANDS.map((b) => {
+      const mainRange = buildFractionalBinRange(b.minHz, b.maxHz, mainBinHz, mainMaxIdx);
+      const msRange = buildFractionalBinRange(b.minHz, b.maxHz, msBinHz, msMaxIdx);
+      const octaves = Math.max(0.25, mainRange.actualOctaves);
+      return {
+        ...b,
+        mainRange,
+        msRange,
+        octaves,
+      };
     });
 
-    const stepRatio = Math.pow(20000 / 20, 0.5 / (SPECTRUM_POINTS - 1));
-    this._logSpecs = LOG_SPECTRUM_FREQS.map((freqHz) => {
-      const fLo = Math.max(20, freqHz / stepRatio);
-      const fHi = Math.min(20000, freqHz * stepRatio);
-      const exactMain = clamp(freqHz / mainBinHz, 1, mainMaxIdx);
-      const startMain = clamp(Math.floor(fLo / mainBinHz), 1, mainMaxIdx);
-      const endMain = clamp(Math.ceil(fHi / mainBinHz), startMain, mainMaxIdx);
-      const exactMs = clamp(freqHz / msBinHz, 1, msMaxIdx);
-      const startMs = clamp(Math.floor(fLo / msBinHz), 1, msMaxIdx);
-      const endMs = clamp(Math.ceil(fHi / msBinHz), startMs, msMaxIdx);
-      // Compensación +3 dB/oct para lectura tipo mastering RTA (ruido rosa plano)
-      const pinkTiltDb = 3.01 * Math.log2(freqHz / 1000);
-      return { freqHz, exactMain, startMain, endMain, exactMs, startMs, endMs, pinkTiltDb };
+    const logSpecs = LOG_SPECTRUM_FREQS.map((freqHz) => {
+      const fLo = freqHz / NOMINAL_LOG_STEP_RATIO;
+      const fHi = freqHz * NOMINAL_LOG_STEP_RATIO;
+      const mainRange = buildFractionalBinRange(fLo, fHi, mainBinHz, mainMaxIdx);
+      const msRange = buildFractionalBinRange(fLo, fHi, msBinHz, msMaxIdx);
+      // Si el borde superior toca Nyquist, compensa el ancho recortado para mantener respuesta plana
+      const edgeScale = NOMINAL_LOG_BAND_OCTAVES / Math.max(1e-4, mainRange.actualOctaves);
+      const perceptualWeightLin = Math.pow(10, computePerceptualWeightDb(freqHz) / 10);
+      return {
+        freqHz,
+        mainRange,
+        msRange,
+        edgeScale,
+        perceptualWeightLin,
+      };
     });
+
+    return { mainBinHz, msBinHz, bandSpecs, logSpecs };
+  }
+
+  _precomputeBinMaps(sampleRate) {
+    const maps = this._buildBinMapsForSampleRate(sampleRate);
+    this._mainBinHz = maps.mainBinHz;
+    this._bandSpecs = maps.bandSpecs;
+    this._logSpecs = maps.logSpecs;
   }
 
   async connectInputDevice(deviceId = "") {
@@ -406,7 +694,6 @@ class AudioAnalyzerService {
         }
       });
 
-      // Re-enumera ahora que el navegador otorgó permiso para mostrar nombres reales
       await this.listInputDevices();
 
       if (resolvedId) {
@@ -538,7 +825,8 @@ class AudioAnalyzerService {
   }
 
   _resetRuntimeState() {
-    this._lufsRing = [];
+    this._lufsHead = 0;
+    this._lufsCount = 0;
     this._smoothCrest = 0;
     this._smoothCorr = 1;
     this._smoothWidth = 0;
@@ -629,13 +917,300 @@ class AudioAnalyzerService {
     this._rafId = requestAnimationFrame(step);
   }
 
-  _sampleInterpolatedPower(freqDbBuf, exactIdx) {
-    const i0 = Math.floor(exactIdx);
-    const i1 = Math.min(freqDbBuf.length - 1, i0 + 1);
-    const frac = exactIdx - i0;
-    const p0 = dbToPower(freqDbBuf[i0]);
-    const p1 = dbToPower(freqDbBuf[i1]);
-    return p0 + (p1 - p0) * frac;
+  /**
+   * Núcleo DSP Zero-GC compartido entre tiempo real y auto-calibración sintética.
+   * Escribe in-place en `outMetrics` (`outMetrics.bands` y `outMetrics.spectrumLog`).
+   */
+  _computeSpectrumAndMetrics({
+    bufTimeL,
+    bufTimeR,
+    bufTimeKL,
+    bufTimeKR,
+    bufFreqL,
+    bufFreqR,
+    bufFreqM,
+    bufFreqS,
+    bufPowMain,
+    bufPowM,
+    bufPowS,
+    bandSpecs,
+    logSpecs,
+    mainBinHz,
+    now,
+    useSmoothing,
+    outMetrics,
+  }) {
+    // 1. Dominio temporal: últimos 2048 samples (~42ms)
+    const tLen = bufTimeL.length;
+    const winSize = Math.min(2048, tLen);
+    const startIdx = tLen - winSize;
+
+    let peakL = 0;
+    let peakR = 0;
+    let truePeak = 0;
+    let sumSqL = 0;
+    let sumSqR = 0;
+    let sumLR = 0;
+    let sumSqM = 0;
+    let sumSqS = 0;
+
+    for (let i = startIdx; i < tLen; i++) {
+      const l = bufTimeL[i];
+      const r = bufTimeR[i];
+      const al = Math.abs(l);
+      const ar = Math.abs(r);
+      if (al > peakL) peakL = al;
+      if (ar > peakR) peakR = ar;
+      sumSqL += l * l;
+      sumSqR += r * r;
+      sumLR += l * r;
+
+      const m = (l + r) * 0.70710678;
+      const s = (l - r) * 0.70710678;
+      sumSqM += m * m;
+      sumSqS += s * s;
+
+      if (i > startIdx + 1 && i < tLen - 2) {
+        if (al > 0.35 && al > truePeak * 0.9) {
+          const y0 = bufTimeL[i - 1], y1 = l, y2 = bufTimeL[i + 1], y3 = bufTimeL[i + 2];
+          const mid = Math.abs((-y0 + 9 * y1 + 9 * y2 - y3) * 0.0625);
+          if (mid > truePeak) truePeak = mid;
+        }
+        if (ar > 0.35 && ar > truePeak * 0.9) {
+          const y0 = bufTimeR[i - 1], y1 = r, y2 = bufTimeR[i + 1], y3 = bufTimeR[i + 2];
+          const mid = Math.abs((-y0 + 9 * y1 + 9 * y2 - y3) * 0.0625);
+          if (mid > truePeak) truePeak = mid;
+        }
+      }
+    }
+
+    const peakMax = Math.max(peakL, peakR);
+    truePeak = Math.max(truePeak, peakMax);
+
+    const peakLDb = linToDb(peakL);
+    const peakRDb = linToDb(peakR);
+    const peakDb = linToDb(peakMax);
+    const truePeakDb = linToDb(truePeak);
+
+    const rmsStereo = Math.sqrt(0.5 * (sumSqL + sumSqR) / winSize);
+    const rmsDb = linToDb(rmsStereo);
+
+    const rawCrest = Number.isFinite(peakDb) && Number.isFinite(rmsDb)
+      ? clamp(peakDb - rmsDb, 0, 30)
+      : 0;
+    const denomCorr = Math.sqrt(sumSqL * sumSqR);
+    const hasSignal = peakDb > SILENCE_PEAK_DB;
+    const rawCorr = hasSignal && denomCorr > 1e-10 ? clamp(sumLR / denomCorr, -1, 1) : 1;
+    const msTotal = sumSqM + sumSqS;
+    const rawWidth = hasSignal && msTotal > 1e-10 ? clamp((sumSqS / msTotal) * 2, 0, 1.5) : 0;
+
+    if (useSmoothing) {
+      this._smoothCrest = this._smoothCrest * 0.78 + rawCrest * 0.22;
+      this._smoothCorr = this._smoothCorr * 0.75 + rawCorr * 0.25;
+      this._smoothWidth = this._smoothWidth * 0.75 + rawWidth * 0.25;
+    }
+
+    const lrDenom = sumSqL + sumSqR;
+    const lrBalance = hasSignal && lrDenom > 1e-10
+      ? clamp((Math.sqrt(sumSqR) - Math.sqrt(sumSqL)) / (Math.sqrt(sumSqR) + Math.sqrt(sumSqL)), -1, 1)
+      : 0;
+
+    // 2. LUFS ponderado K (ITU-R BS.1770-4) con ring buffer circular Zero-GC
+    let kSqL = 0;
+    let kSqR = 0;
+    const kLen = bufTimeKL.length;
+    for (let i = 0; i < kLen; i++) {
+      const kl = bufTimeKL[i];
+      const kr = bufTimeKR[i];
+      kSqL += kl * kl;
+      kSqR += kr * kr;
+    }
+    const msSumK = (kSqL + kSqR) / kLen;
+
+    let momentaryLufs = -Infinity;
+    let shortTermLufs = -Infinity;
+    if (useSmoothing) {
+      this._lufsRingT[this._lufsHead] = now;
+      this._lufsRingVal[this._lufsHead] = msSumK;
+      this._lufsHead = (this._lufsHead + 1) % LUFS_RING_CAPACITY;
+      if (this._lufsCount < LUFS_RING_CAPACITY) this._lufsCount += 1;
+
+      const cutoffShort = now - 3000;
+      const cutoffMom = now - 400;
+      let momAcc = 0, momCnt = 0;
+      let stAcc = 0, stCnt = 0;
+
+      for (let i = 0; i < this._lufsCount; i++) {
+        const idx = (this._lufsHead - 1 - i + LUFS_RING_CAPACITY) % LUFS_RING_CAPACITY;
+        const ts = this._lufsRingT[idx];
+        if (ts < cutoffShort) break;
+        const val = this._lufsRingVal[idx];
+        stAcc += val;
+        stCnt += 1;
+        if (ts >= cutoffMom) {
+          momAcc += val;
+          momCnt += 1;
+        }
+      }
+      const momMean = momCnt > 0 ? momAcc / momCnt : 0;
+      const stMean = stCnt > 0 ? stAcc / stCnt : 0;
+      momentaryLufs = momMean > 1e-12 ? -0.691 + 10 * Math.log10(momMean) : -Infinity;
+      shortTermLufs = stMean > 1e-12 ? -0.691 + 10 * Math.log10(stMean) : -Infinity;
+    } else {
+      momentaryLufs = msSumK > 1e-12 ? -0.691 + 10 * Math.log10(msSumK) : -Infinity;
+      shortTermLufs = momentaryLufs;
+    }
+
+    // 3. Conversión única dB -> potencia lineal por bin (Zero-GC, ~60% menos Math.pow)
+    const nMain = bufFreqL.length;
+    for (let i = 0; i < nMain; i++) {
+      bufPowMain[i] = 0.5 * (dbToPower(bufFreqL[i]) + dbToPower(bufFreqR[i]));
+    }
+    const nMs = bufFreqM.length;
+    for (let i = 0; i < nMs; i++) {
+      bufPowM[i] = dbToPower(bufFreqM[i]);
+      bufPowS[i] = dbToPower(bufFreqS[i]);
+    }
+
+    // 4. Bandas de Gibson (7 franjas exactas con integración fraccional + corrección Blackman)
+    const outBands = outMetrics.bands;
+    for (let b = 0; b < bandSpecs.length; b++) {
+      const sp = bandSpecs[b];
+      const mr = sp.mainRange;
+      const sumPowRaw = integrateFractionalPower(bufPowMain, mr);
+      const trueRmsPow = sumPowRaw * FFT_ONE_SIDED_POWER_CORR;
+      const rmsBandDb = trueRmsPow > 1e-12 ? clamp(powerToDb(trueRmsPow), -100, 0) : -100;
+      // Densidad calibrada por octava (ruido rosa plano en las 7 bandas)
+      const bandDb = trueRmsPow > 1e-12
+        ? clamp(powerToDb(trueRmsPow / sp.octaves), -100, 0)
+        : -100;
+      const norm = clamp((bandDb + 72) / 66, 0, 1);
+
+      // Frecuencia pico real dentro de la banda (para dominantBands)
+      let peakBin = mr.start;
+      let peakBinPow = -1;
+      for (let i = mr.start; i <= mr.end; i++) {
+        const p = bufPowMain[i];
+        if (p > peakBinPow) {
+          peakBinPow = p;
+          peakBin = i;
+        }
+      }
+      const peakHz = peakBinPow > 1e-12
+        ? Math.round(clamp(peakBin * mainBinHz, sp.minHz, sp.maxHz))
+        : Math.round(Math.sqrt(sp.minHz * sp.maxHz));
+
+      const mPow = integrateFractionalPower(bufPowM, sp.msRange);
+      const sPow = integrateFractionalPower(bufPowS, sp.msRange);
+      const bandWidth = (mPow + sPow) > 1e-11 ? clamp((sPow / (mPow + sPow)) * 2, 0, 1.4) : 0;
+
+      const target = outBands[b];
+      target.db = bandDb;
+      target.rmsDb = rmsBandDb;
+      target.peakHz = peakHz;
+      target.norm = norm;
+      target.width = bandWidth;
+    }
+
+    // 5. Espectro logarítmico de 48 puntos (potencia constant-Q exacta: seno = dBFS exacto, rosa = plano)
+    const outSpec = outMetrics.spectrumLog;
+    const scPow = this._scratchSpecPow;
+    const scDb = this._scratchSpecDb;
+    const scEffFreq = this._scratchSpecEffFreq;
+    let maxSpecDb = -Infinity;
+
+    for (let k = 0; k < logSpecs.length; k++) {
+      const sp = logSpecs[k];
+      const mr = sp.mainRange;
+
+      let sumPowRaw = 0;
+      let sumFreqPow = 0;
+      if (mr.start === mr.end) {
+        const wp = bufPowMain[mr.start] * mr.startWeight;
+        sumPowRaw = wp;
+        sumFreqPow = wp * (mr.start * mainBinHz);
+      } else {
+        const pStart = bufPowMain[mr.start] * mr.startWeight;
+        const pEnd = bufPowMain[mr.end] * mr.endWeight;
+        sumPowRaw = pStart + pEnd;
+        sumFreqPow = pStart * (mr.start * mainBinHz) + pEnd * (mr.end * mainBinHz);
+        for (let i = mr.start + 1; i < mr.end; i++) {
+          const p = bufPowMain[i];
+          sumPowRaw += p;
+          sumFreqPow += p * (i * mainBinHz);
+        }
+      }
+
+      const trueBandPow = sumPowRaw * FFT_ONE_SIDED_POWER_CORR * sp.edgeScale;
+      const db = trueBandPow > 1e-12 ? clamp(powerToDb(trueBandPow), -100, 0) : -100;
+      const norm = clamp((db + 78) / 72, 0, 1);
+      const effFreqHz = sumPowRaw > 1e-12
+        ? clamp(sumFreqPow / sumPowRaw, 20, 20000)
+        : sp.freqHz;
+
+      scPow[k] = trueBandPow;
+      scDb[k] = db;
+      scEffFreq[k] = effFreqHz;
+      if (db > maxSpecDb) maxSpecDb = db;
+
+      const mPow = integrateFractionalPower(bufPowM, sp.msRange);
+      const sPow = integrateFractionalPower(bufPowS, sp.msRange);
+      const width = (mPow + sPow) > 1e-11 ? clamp((sPow / (mPow + sPow)) * 2, 0, 1.4) : 0;
+
+      const pt = outSpec[k];
+      pt.effFreqHz = effFreqHz;
+      pt.db = db;
+      pt.norm = norm;
+      pt.width = width;
+    }
+
+    // 6. Centroide perceptual calibrado (en vivo, Zero-GC, gate relativo de piso) y dispersión en octavas
+    let centroidHz = 0;
+    let spreadOctaves = 0;
+    if (hasSignal && Number.isFinite(maxSpecDb) && maxSpecDb > -85) {
+      const floorDb = Math.max(-84, maxSpecDb - 34);
+      let wSum = 0;
+      let logFreqAcc = 0;
+
+      for (let k = 0; k < logSpecs.length; k++) {
+        if (scDb[k] < floorDb) continue;
+        const w = scPow[k] * logSpecs[k].perceptualWeightLin;
+        if (w <= 1e-13) continue;
+        const lf = Math.log2(scEffFreq[k]);
+        wSum += w;
+        logFreqAcc += w * lf;
+      }
+
+      if (wSum > 1e-13) {
+        const meanLogF = logFreqAcc / wSum;
+        centroidHz = clamp(Math.pow(2, meanLogF), 25, 18000);
+        let varAcc = 0;
+        for (let k = 0; k < logSpecs.length; k++) {
+          if (scDb[k] < floorDb) continue;
+          const w = scPow[k] * logSpecs[k].perceptualWeightLin;
+          if (w <= 1e-13) continue;
+          const diff = Math.log2(scEffFreq[k]) - meanLogF;
+          varAcc += w * diff * diff;
+        }
+        spreadOctaves = clamp(Math.sqrt(varAcc / wSum), 0.1, 4.5);
+      }
+    }
+
+    outMetrics.momentaryLufs = momentaryLufs;
+    outMetrics.shortTermLufs = shortTermLufs;
+    outMetrics.peakDb = peakDb;
+    outMetrics.peakLDb = peakLDb;
+    outMetrics.peakRDb = peakRDb;
+    outMetrics.truePeakDb = truePeakDb;
+    outMetrics.rmsDb = rmsDb;
+    outMetrics.crestDb = hasSignal ? (useSmoothing ? this._smoothCrest : rawCrest) : 0;
+    outMetrics.correlation = useSmoothing ? this._smoothCorr : rawCorr;
+    outMetrics.stereoWidth = useSmoothing ? this._smoothWidth : rawWidth;
+    outMetrics.lrBalance = lrBalance;
+    outMetrics.centroidHz = centroidHz;
+    outMetrics.spreadOctaves = spreadOctaves;
+
+    return hasSignal;
   }
 
   _analyzeFrame(now) {
@@ -655,220 +1230,26 @@ class AudioAnalyzerService {
     anM.getFloatFrequencyData(this._bufFreqM);
     anS.getFloatFrequencyData(this._bufFreqS);
 
-    // 1. Dominio temporal: últimos 2048 samples (~42ms) para Peak, RMS, Crest, Correlación y Ancho M/S
-    const tLen = this._bufTimeL.length;
-    const winSize = 2048;
-    const startIdx = Math.max(0, tLen - winSize);
+    const hasSignal = this._computeSpectrumAndMetrics({
+      bufTimeL: this._bufTimeL,
+      bufTimeR: this._bufTimeR,
+      bufTimeKL: this._bufTimeKL,
+      bufTimeKR: this._bufTimeKR,
+      bufFreqL: this._bufFreqL,
+      bufFreqR: this._bufFreqR,
+      bufFreqM: this._bufFreqM,
+      bufFreqS: this._bufFreqS,
+      bufPowMain: this._bufPowMain,
+      bufPowM: this._bufPowM,
+      bufPowS: this._bufPowS,
+      bandSpecs: this._bandSpecs,
+      logSpecs: this._logSpecs,
+      mainBinHz: this._mainBinHz,
+      now,
+      useSmoothing: true,
+      outMetrics: this._poolMetrics,
+    });
 
-    let peakL = 0;
-    let peakR = 0;
-    let truePeak = 0;
-    let sumSqL = 0;
-    let sumSqR = 0;
-    let sumLR = 0;
-    let sumSqM = 0;
-    let sumSqS = 0;
-
-    for (let i = startIdx; i < tLen; i++) {
-      const l = this._bufTimeL[i];
-      const r = this._bufTimeR[i];
-      const al = Math.abs(l);
-      const ar = Math.abs(r);
-      if (al > peakL) peakL = al;
-      if (ar > peakR) peakR = ar;
-      sumSqL += l * l;
-      sumSqR += r * r;
-      sumLR += l * r;
-
-      const m = (l + r) * 0.70710678;
-      const s = (l - r) * 0.70710678;
-      sumSqM += m * m;
-      sumSqS += s * s;
-
-      // Aproximación liviana de inter-sample peak (interpolación cúbica solo en crestas altas)
-      if (i > startIdx + 1 && i < tLen - 2) {
-        if (al > 0.35 && al > truePeak * 0.9) {
-          const y0 = this._bufTimeL[i - 1], y1 = l, y2 = this._bufTimeL[i + 1], y3 = this._bufTimeL[i + 2];
-          const mid = Math.abs((-y0 + 9 * y1 + 9 * y2 - y3) * 0.0625);
-          if (mid > truePeak) truePeak = mid;
-        }
-        if (ar > 0.35 && ar > truePeak * 0.9) {
-          const y0 = this._bufTimeR[i - 1], y1 = r, y2 = this._bufTimeR[i + 1], y3 = this._bufTimeR[i + 2];
-          const mid = Math.abs((-y0 + 9 * y1 + 9 * y2 - y3) * 0.0625);
-          if (mid > truePeak) truePeak = mid;
-        }
-      }
-    }
-
-    const sampleCount = tLen - startIdx;
-    const peakMax = Math.max(peakL, peakR);
-    truePeak = Math.max(truePeak, peakMax);
-
-    const peakLDb = linToDb(peakL);
-    const peakRDb = linToDb(peakR);
-    const peakDb = linToDb(peakMax);
-    const truePeakDb = linToDb(truePeak);
-
-    const rmsStereo = Math.sqrt(0.5 * (sumSqL + sumSqR) / sampleCount);
-    const rmsDb = linToDb(rmsStereo);
-
-    const rawCrest = Number.isFinite(peakDb) && Number.isFinite(rmsDb)
-      ? clamp(peakDb - rmsDb, 0, 30)
-      : 0;
-    this._smoothCrest = this._smoothCrest * 0.78 + rawCrest * 0.22;
-
-    const denomCorr = Math.sqrt(sumSqL * sumSqR);
-    const hasSignal = peakDb > SILENCE_PEAK_DB;
-    const rawCorr = hasSignal && denomCorr > 1e-10 ? clamp(sumLR / denomCorr, -1, 1) : 1;
-    this._smoothCorr = this._smoothCorr * 0.75 + rawCorr * 0.25;
-
-    const msTotal = sumSqM + sumSqS;
-    const rawWidth = hasSignal && msTotal > 1e-10 ? clamp((sumSqS / msTotal) * 2, 0, 1.5) : 0;
-    this._smoothWidth = this._smoothWidth * 0.75 + rawWidth * 0.25;
-
-    const lrDenom = sumSqL + sumSqR;
-    const lrBalance = hasSignal && lrDenom > 1e-10
-      ? clamp((Math.sqrt(sumSqR) - Math.sqrt(sumSqL)) / (Math.sqrt(sumSqR) + Math.sqrt(sumSqL)), -1, 1)
-      : 0;
-
-    // 2. LUFS real ponderado K (Momentary 400ms y Short-Term 3000ms)
-    let kSqL = 0;
-    let kSqR = 0;
-    const kLen = this._bufTimeKL.length;
-    for (let i = 0; i < kLen; i++) {
-      const kl = this._bufTimeKL[i];
-      const kr = this._bufTimeKR[i];
-      kSqL += kl * kl;
-      kSqR += kr * kr;
-    }
-    const msSumK = (kSqL + kSqR) / kLen;
-    this._lufsRing.push({ t: now, msSum: msSumK });
-    const cutoffShort = now - 3000;
-    while (this._lufsRing.length > 0 && this._lufsRing[0].t < cutoffShort) {
-      this._lufsRing.shift();
-    }
-
-    let momAcc = 0, momCnt = 0;
-    let stAcc = 0, stCnt = 0;
-    const cutoffMom = now - 400;
-    for (let i = 0; i < this._lufsRing.length; i++) {
-      const e = this._lufsRing[i];
-      stAcc += e.msSum;
-      stCnt += 1;
-      if (e.t >= cutoffMom) {
-        momAcc += e.msSum;
-        momCnt += 1;
-      }
-    }
-    const momMean = momCnt > 0 ? momAcc / momCnt : 0;
-    const stMean = stCnt > 0 ? stAcc / stCnt : 0;
-    const momentaryLufs = momMean > 1e-12 ? -0.691 + 10 * Math.log10(momMean) : -Infinity;
-    const shortTermLufs = stMean > 1e-12 ? -0.691 + 10 * Math.log10(stMean) : -Infinity;
-
-    // 3. Bandas de Gibson (7 franjas + ancho M/S real por banda)
-    const bands = new Array(this._bandSpecs.length);
-    for (let b = 0; b < this._bandSpecs.length; b++) {
-      const sp = this._bandSpecs[b];
-      let sumPow = 0;
-      for (let i = sp.startMain; i <= sp.endMain; i++) {
-        sumPow += 0.5 * (dbToPower(this._bufFreqL[i]) + dbToPower(this._bufFreqR[i]));
-      }
-      // Calibración por octava para lectura balanceada (ruido rosa parejo entre franjas)
-      const bandDb = sumPow > 1e-12 ? clamp(powerToDb(sumPow / sp.octaves) + 6, -100, 0) : -100;
-      const norm = clamp((bandDb + 72) / 66, 0, 1);
-
-      let mPow = 0;
-      let sPow = 0;
-      for (let i = sp.startMs; i <= sp.endMs; i++) {
-        mPow += dbToPower(this._bufFreqM[i]);
-        sPow += dbToPower(this._bufFreqS[i]);
-      }
-      const bandWidth = (mPow + sPow) > 1e-11 ? clamp((sPow / (mPow + sPow)) * 2, 0, 1.4) : 0;
-
-      bands[b] = {
-        key: sp.key,
-        label: sp.label,
-        shortLabel: sp.shortLabel,
-        minHz: sp.minHz,
-        maxHz: sp.maxHz,
-        color: sp.color,
-        db: bandDb,
-        norm,
-        width: bandWidth,
-      };
-    }
-
-    // 4. Espectro logarítmico de 48 puntos (para curva en vivo, REF y EQ Window)
-    const spectrumLog = new Array(this._logSpecs.length);
-    for (let k = 0; k < this._logSpecs.length; k++) {
-      const sp = this._logSpecs[k];
-      let avgPow = 0;
-      if (sp.endMain <= sp.startMain) {
-        avgPow = 0.5 * (
-          this._sampleInterpolatedPower(this._bufFreqL, sp.exactMain) +
-          this._sampleInterpolatedPower(this._bufFreqR, sp.exactMain)
-        );
-      } else {
-        let sum = 0;
-        const cnt = sp.endMain - sp.startMain + 1;
-        for (let i = sp.startMain; i <= sp.endMain; i++) {
-          sum += 0.5 * (dbToPower(this._bufFreqL[i]) + dbToPower(this._bufFreqR[i]));
-        }
-        avgPow = sum / cnt;
-      }
-
-      const db = avgPow > 1e-12
-        ? clamp(powerToDb(avgPow) + sp.pinkTiltDb + 18, -100, 0)
-        : -100;
-      const norm = clamp((db + 78) / 72, 0, 1);
-
-      let mPow = 0;
-      let sPow = 0;
-      if (sp.endMs <= sp.startMs) {
-        mPow = this._sampleInterpolatedPower(this._bufFreqM, sp.exactMs);
-        sPow = this._sampleInterpolatedPower(this._bufFreqS, sp.exactMs);
-      } else {
-        for (let i = sp.startMs; i <= sp.endMs; i++) {
-          mPow += dbToPower(this._bufFreqM[i]);
-          sPow += dbToPower(this._bufFreqS[i]);
-        }
-      }
-      const width = (mPow + sPow) > 1e-11 ? clamp((sPow / (mPow + sPow)) * 2, 0, 1.4) : 0;
-      spectrumLog[k] = { freqHz: sp.freqHz, db, norm, width };
-    }
-
-    // 5. Centroide espectral real (escala logarítmica perceptual) y dispersión en octavas
-    let centroidHz = 0;
-    let spreadOctaves = 0;
-    if (this._activeCaptures > 0 && hasSignal && this.ctx) {
-      const binHz = this.ctx.sampleRate / FFT_SIZE_MAIN;
-      const minBin = Math.max(1, Math.floor(30 / binHz));
-      const maxBin = Math.min(this._bufFreqL.length - 1, Math.ceil(18000 / binHz));
-      let wSum = 0;
-      let logFreqAcc = 0;
-      for (let i = minBin; i <= maxBin; i++) {
-        const p = 0.5 * (dbToPower(this._bufFreqL[i]) + dbToPower(this._bufFreqR[i]));
-        if (p <= 1e-9) continue;
-        const f = i * binHz;
-        const lf = Math.log2(f);
-        wSum += p;
-        logFreqAcc += p * lf;
-      }
-      if (wSum > 1e-9) {
-        const meanLogF = logFreqAcc / wSum;
-        centroidHz = clamp(Math.pow(2, meanLogF), 25, 18000);
-        let varAcc = 0;
-        for (let i = minBin; i <= maxBin; i++) {
-          const p = 0.5 * (dbToPower(this._bufFreqL[i]) + dbToPower(this._bufFreqR[i]));
-          if (p <= 1e-9) continue;
-          const diff = Math.log2(i * binHz) - meanLogF;
-          varAcc += p * diff * diff;
-        }
-        spreadOctaves = clamp(Math.sqrt(varAcc / wSum), 0.15, 4.5);
-      }
-    }
-
-    // 6. Estado Conectado vs Silencio
     const curState = store.audioReal;
     if (hasSignal) {
       if (curState.status !== "connected") {
@@ -883,70 +1264,36 @@ class AudioAnalyzerService {
       store.setAudioRealState({ status: "silent" });
     }
 
-    store.setAudioRealMetrics({
-      momentaryLufs,
-      shortTermLufs,
-      peakDb,
-      peakLDb,
-      peakRDb,
-      truePeakDb,
-      rmsDb,
-      crestDb: hasSignal ? this._smoothCrest : 0,
-      correlation: this._smoothCorr,
-      stereoWidth: this._smoothWidth,
-      lrBalance,
-      centroidHz,
-      spreadOctaves,
-      bands,
-      spectrumLog,
-    });
+    store.setAudioRealMetrics(this._poolMetrics);
   }
 
   getSnapshotMetrics() {
     const m = store.audioReal.metrics;
+    const bands = (m.bands || []).map((b) => ({ ...b }));
     return {
       ...m,
-      bands: (m.bands || []).map((b) => ({ ...b })),
+      bands,
+      dominantBands: extractDominantBands(bands),
       spectrumLog: (m.spectrumLog || []).map((p) => ({ ...p })),
     };
   }
 
-  // Utilidad reutilizable para Captura REF (Tanda 2) y Auto-Scan por pista (Tanda 3)
-  async captureAverageProfile({
-    durationMs = 2000,
-    settleMs = 0,
-    silenceThresholdDb = -58,
-    onProgress = null,
-    signal = null,
+  createCaptureAccumulator({
+    silenceThresholdDb = -26,
+    frameGateDb = null,
+    minActiveFrames = 3,
   } = {}) {
-    if (!this.isConnected()) {
-      return { ok: false, silent: true, reason: "Audio Real desconectado" };
-    }
-    this._activeCaptures += 1;
-    try {
-      // ... dejá todo el contenido existente de captureAverageProfile acá adentro ...
-    
+    const resolvedGateDb = Number.isFinite(frameGateDb)
+      ? frameGateDb
+      : Math.max(-62, silenceThresholdDb - 6);
 
-    const waitMs = (ms) =>
-      new Promise((resolve, reject) => {
-        if (signal?.aborted) return reject(new DOMException("Abortado", "AbortError"));
-        const id = setTimeout(() => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve();
-        }, ms);
-        const onAbort = () => {
-          clearTimeout(id);
-          reject(new DOMException("Abortado", "AbortError"));
-        };
-        signal?.addEventListener("abort", onAbort, { once: true });
-      });
-
-    if (settleMs > 0) await waitMs(settleMs);
-
-    const bandPowAcc = new Array(GIBSON_BANDS.length).fill(0);
-    const bandWidthAcc = new Array(GIBSON_BANDS.length).fill(0);
-    const specPowAcc = new Array(SPECTRUM_POINTS).fill(0);
-    const specWidthAcc = new Array(SPECTRUM_POINTS).fill(0);
+    const bandPowAcc = new Float64Array(GIBSON_BANDS.length);
+    const bandRmsPowAcc = new Float64Array(GIBSON_BANDS.length);
+    const bandWidthAcc = new Float64Array(GIBSON_BANDS.length);
+    const bandPeakFreqAcc = new Float64Array(GIBSON_BANDS.length);
+    const bandPeakWeightAcc = new Float64Array(GIBSON_BANDS.length);
+    const specPowAcc = new Float64Array(SPECTRUM_POINTS);
+    const specWidthAcc = new Float64Array(SPECTRUM_POINTS);
 
     let lufsPowAcc = 0;
     let rmsPowAcc = 0;
@@ -957,20 +1304,20 @@ class AudioAnalyzerService {
     let centroidLogAcc = 0;
     let spreadAcc = 0;
     let centroidWeightSum = 0;
-
     let activeFrames = 0;
     let totalFrames = 0;
-    const t0 = performance.now();
-    const stepMs = 40;
 
-    while (performance.now() - t0 < durationMs) {
-      if (signal?.aborted) throw new DOMException("Abortado", "AbortError");
-      const m = store.audioReal.metrics;
-      totalFrames += 1;
+    return {
+      pushFrame(m) {
+        if (!m) return false;
+        totalFrames += 1;
+        if (Number.isFinite(m.peakDb) && m.peakDb > peakMaxDb) {
+          peakMaxDb = m.peakDb;
+        }
+        if (!Number.isFinite(m.peakDb) || m.peakDb < resolvedGateDb) {
+          return false;
+        }
 
-      if (Number.isFinite(m.peakDb) && m.peakDb > peakMaxDb) peakMaxDb = m.peakDb;
-
-      if (Number.isFinite(m.peakDb) && m.peakDb >= silenceThresholdDb) {
         activeFrames += 1;
         const w = Math.max(1e-6, dbToPower(Number.isFinite(m.rmsDb) ? m.rmsDb : -60));
 
@@ -990,8 +1337,15 @@ class AudioAnalyzerService {
 
         if (Array.isArray(m.bands)) {
           for (let i = 0; i < bandPowAcc.length && i < m.bands.length; i++) {
-            bandPowAcc[i] += dbToPower(m.bands[i].db);
-            bandWidthAcc[i] += m.bands[i].width || 0;
+            const mb = m.bands[i];
+            const bp = dbToPower(mb.db);
+            bandPowAcc[i] += bp;
+            bandRmsPowAcc[i] += dbToPower(Number.isFinite(mb.rmsDb) ? mb.rmsDb : mb.db);
+            bandWidthAcc[i] += mb.width || 0;
+            if (mb.peakHz > 0 && bp > 1e-12) {
+              bandPeakFreqAcc[i] += Math.log2(mb.peakHz) * bp;
+              bandPeakWeightAcc[i] += bp;
+            }
           }
         }
         if (Array.isArray(m.spectrumLog)) {
@@ -1000,85 +1354,414 @@ class AudioAnalyzerService {
             specWidthAcc[i] += m.spectrumLog[i].width || 0;
           }
         }
-      }
+        return true;
+      },
 
-      if (onProgress) {
-        onProgress(clamp((performance.now() - t0) / durationMs, 0, 1));
-      }
-      await waitMs(stepMs);
-      
-    }
+      getStats() {
+        return { activeFrames, totalFrames, peakDb: peakMaxDb };
+      },
 
-    if (onProgress) onProgress(1);
+      isReady() {
+        return activeFrames >= minActiveFrames && peakMaxDb >= silenceThresholdDb;
+      },
 
-    if (activeFrames < 3 || peakMaxDb < silenceThresholdDb) {
-      return {
-        ok: false,
-        silent: true,
-        sampleCount: activeFrames,
-        totalFrames,
-        peakDb: peakMaxDb,
-      };
-    }
+      finalize() {
+        if (activeFrames < minActiveFrames || peakMaxDb < silenceThresholdDb) {
+          return {
+            ok: false,
+            silent: true,
+            sampleCount: activeFrames,
+            totalFrames,
+            peakDb: peakMaxDb,
+          };
+        }
 
-    const avgLufs = lufsPowAcc > 1e-12
-      ? -0.691 + 10 * Math.log10(lufsPowAcc / activeFrames)
-      : -Infinity;
-    const rmsDb = rmsPowAcc > 1e-12 ? powerToDb(rmsPowAcc / activeFrames) : -Infinity;
-    const centroidHz = centroidWeightSum > 0
-      ? clamp(Math.pow(2, centroidLogAcc / centroidWeightSum), 25, 18000)
-      : 1000;
-    const spreadOctaves = centroidWeightSum > 0
-      ? clamp(spreadAcc / centroidWeightSum, 0.2, 4.2)
-      : 1.0;
+        const avgLufs = lufsPowAcc > 1e-12
+          ? -0.691 + 10 * Math.log10(lufsPowAcc / activeFrames)
+          : -Infinity;
+        const rmsDb = rmsPowAcc > 1e-12 ? powerToDb(rmsPowAcc / activeFrames) : -Infinity;
+        const centroidHz = centroidWeightSum > 0
+          ? clamp(Math.pow(2, centroidLogAcc / centroidWeightSum), 25, 18000)
+          : 1000;
+        const spreadOctaves = centroidWeightSum > 0
+          ? clamp(spreadAcc / centroidWeightSum, 0.2, 4.2)
+          : 1.0;
 
-    const bands = GIBSON_BANDS.map((b, i) => {
-      const db = bandPowAcc[i] > 1e-12 ? clamp(powerToDb(bandPowAcc[i] / activeFrames), -100, 0) : -100;
-      return {
-        key: b.key,
-        label: b.label,
-        shortLabel: b.shortLabel,
-        minHz: b.minHz,
-        maxHz: b.maxHz,
-        color: b.color,
-        db,
-        norm: clamp((db + 72) / 66, 0, 1),
-        width: bandWidthAcc[i] / activeFrames,
-      };
-    });
+        const bands = GIBSON_BANDS.map((b, i) => {
+          const db = bandPowAcc[i] > 1e-12 ? clamp(powerToDb(bandPowAcc[i] / activeFrames), -100, 0) : -100;
+          const rmsBandDb = bandRmsPowAcc[i] > 1e-12
+            ? clamp(powerToDb(bandRmsPowAcc[i] / activeFrames), -100, 0)
+            : db;
+          const peakHz = bandPeakWeightAcc[i] > 1e-12
+            ? Math.round(clamp(Math.pow(2, bandPeakFreqAcc[i] / bandPeakWeightAcc[i]), b.minHz, b.maxHz))
+            : Math.round(Math.sqrt(b.minHz * b.maxHz));
+          return {
+            key: b.key,
+            label: b.label,
+            shortLabel: b.shortLabel,
+            minHz: b.minHz,
+            maxHz: b.maxHz,
+            color: b.color,
+            db,
+            rmsDb: rmsBandDb,
+            peakHz,
+            norm: clamp((db + 72) / 66, 0, 1),
+            width: bandWidthAcc[i] / activeFrames,
+          };
+        });
 
-    const spectrumLog = LOG_SPECTRUM_FREQS.map((freqHz, i) => {
-      const db = specPowAcc[i] > 1e-12 ? clamp(powerToDb(specPowAcc[i] / activeFrames), -100, 0) : -100;
-      return {
-        freqHz,
-        db,
-        norm: clamp((db + 78) / 72, 0, 1),
-        width: specWidthAcc[i] / activeFrames,
-      };
-    });
+        const dominantBands = extractDominantBands(bands);
 
-    return {
-      ok: true,
-      silent: false,
-      capturedAt: Date.now(),
-      sampleCount: activeFrames,
-      totalFrames,
-      avgLufs,
-      peakDb: peakMaxDb,
-      rmsDb,
-      crestDb: crestAcc / activeFrames,
-      correlation: clamp(corrAcc / activeFrames, -1, 1),
-      stereoWidth: clamp(widthAcc / activeFrames, 0, 1.5),
-      centroidHz,
-      spreadOctaves,
-      bands,
-      spectrumLog,
+        const spectrumLog = LOG_SPECTRUM_FREQS.map((freqHz, i) => {
+          const db = specPowAcc[i] > 1e-12 ? clamp(powerToDb(specPowAcc[i] / activeFrames), -100, 0) : -100;
+          return {
+            freqHz,
+            db,
+            norm: clamp((db + 78) / 72, 0, 1),
+            width: specWidthAcc[i] / activeFrames,
+          };
+        });
+
+        return {
+          ok: true,
+          silent: false,
+          capturedAt: Date.now(),
+          sampleCount: activeFrames,
+          totalFrames,
+          avgLufs,
+          peakDb: peakMaxDb,
+          rmsDb,
+          crestDb: crestAcc / activeFrames,
+          correlation: clamp(corrAcc / activeFrames, -1, 1),
+          stereoWidth: clamp(widthAcc / activeFrames, 0, 1.5),
+          centroidHz,
+          spreadOctaves,
+          bands,
+          dominantBands,
+          spectrumLog,
+        };
+      },
     };
+  }
+
+  async captureAverageProfile({
+    durationMs = 2000,
+    settleMs = 0,
+    silenceThresholdDb = -58,
+    frameGateDb = null,
+    minActiveFrames = 3,
+    accumulator = null,
+    onProgress = null,
+    signal = null,
+  } = {}) {
+    if (!this.isConnected()) {
+      return { ok: false, silent: true, reason: "Audio Real desconectado" };
+    }
+    this._activeCaptures += 1;
+    try {
+      const waitMs = (ms) =>
+        new Promise((resolve, reject) => {
+          if (signal?.aborted) return reject(new DOMException("Abortado", "AbortError"));
+          const id = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, ms);
+          const onAbort = () => {
+            clearTimeout(id);
+            reject(new DOMException("Abortado", "AbortError"));
+          };
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+
+      if (settleMs > 0) await waitMs(settleMs);
+
+      const acc = accumulator || this.createCaptureAccumulator({
+        silenceThresholdDb,
+        frameGateDb,
+        minActiveFrames,
+      });
+
+      const t0 = performance.now();
+      const stepMs = 40;
+
+      while (performance.now() - t0 < durationMs) {
+        if (signal?.aborted) throw new DOMException("Abortado", "AbortError");
+        acc.pushFrame(store.audioReal.metrics);
+        if (onProgress) {
+          onProgress(clamp((performance.now() - t0) / durationMs, 0, 1));
+        }
+        await waitMs(stepMs);
+      }
+
+      if (onProgress) onProgress(1);
+      return acc.finalize();
     } finally {
       this._activeCaptures = Math.max(0, this._activeCaptures - 1);
     }
   }
 
+  /**
+   * Auto-calibración interna en JS puro (sin plugins ni ruteos externos):
+   * 1) Seno 1 kHz a -14.0 dBFS RMS -> verifica dBFS, Hz exactos y RTA.
+   * 2) Ruido rosa exacto a -14.0 LUFS -> verifica planitud en 7 bandas y 48 puntos RTA.
+   * 3) Espectros sintéticos de instrumentos -> verifica centroide perceptual y bandas dominantes.
+   */
+  runCalibrationSelfTest({ sampleRate = 48000, log = true } = {}) {
+    const maps = this._buildBinMapsForSampleRate(sampleRate);
+    const tmpFreqL = new Float32Array(FFT_SIZE_MAIN >> 1);
+    const tmpFreqR = new Float32Array(FFT_SIZE_MAIN >> 1);
+    const tmpFreqM = new Float32Array(FFT_SIZE_MS >> 1);
+    const tmpFreqS = new Float32Array(FFT_SIZE_MS >> 1);
+    const tmpPowMain = new Float32Array(FFT_SIZE_MAIN >> 1);
+    const tmpPowM = new Float32Array(FFT_SIZE_MS >> 1);
+    const tmpPowS = new Float32Array(FFT_SIZE_MS >> 1);
+    const tmpMetrics = createEmptyMetrics();
+
+    const evalStereoBlock = (bufL, bufR) => {
+      computeAnalyserBlackmanDb(bufL, tmpFreqL);
+      computeAnalyserBlackmanDb(bufR, tmpFreqR);
+
+      const msL = bufL.subarray(bufL.length - FFT_SIZE_MS);
+      const msR = bufR.subarray(bufR.length - FFT_SIZE_MS);
+      const bufM = new Float32Array(FFT_SIZE_MS);
+      const bufS = new Float32Array(FFT_SIZE_MS);
+      for (let i = 0; i < FFT_SIZE_MS; i++) {
+        bufM[i] = 0.5 * (msL[i] + msR[i]);
+        bufS[i] = 0.5 * (msL[i] - msR[i]);
+      }
+      computeAnalyserBlackmanDb(bufM, tmpFreqM);
+      computeAnalyserBlackmanDb(bufS, tmpFreqS);
+
+      const kL = applyKWeightingBiquads(bufL, sampleRate).subarray(bufL.length - FFT_SIZE_K);
+      const kR = applyKWeightingBiquads(bufR, sampleRate).subarray(bufR.length - FFT_SIZE_K);
+
+      this._computeSpectrumAndMetrics({
+        bufTimeL: bufL,
+        bufTimeR: bufR,
+        bufTimeKL: kL,
+        bufTimeKR: kR,
+        bufFreqL: tmpFreqL,
+        bufFreqR: tmpFreqR,
+        bufFreqM: tmpFreqM,
+        bufFreqS: tmpFreqS,
+        bufPowMain: tmpPowMain,
+        bufPowM: tmpPowM,
+        bufPowS: tmpPowS,
+        bandSpecs: maps.bandSpecs,
+        logSpecs: maps.logSpecs,
+        mainBinHz: maps.mainBinHz,
+        now: 0,
+        useSmoothing: false,
+        outMetrics: tmpMetrics,
+      });
+      return tmpMetrics;
+    };
+
+    // --- TEST 1: Seno 1 kHz a -14.0 dBFS RMS (pico -10.99 dBFS) ---
+    const sineTargetRmsDb = -14.0;
+    const sineAmpPeak = Math.pow(10, sineTargetRmsDb / 20) * Math.SQRT2;
+    const sineBuf = new Float32Array(FFT_SIZE_MAIN);
+    const wSine = (2 * Math.PI * 1000) / sampleRate;
+    for (let i = 0; i < FFT_SIZE_MAIN; i++) {
+      sineBuf[i] = sineAmpPeak * Math.sin(wSine * i);
+    }
+    const mSine = evalStereoBlock(sineBuf, sineBuf);
+    const midBand = mSine.bands.find((b) => b.key === "mid");
+    let rtaPeakPt = mSine.spectrumLog[0];
+    for (const pt of mSine.spectrumLog) {
+      if (pt.db > rtaPeakPt.db) rtaPeakPt = pt;
+    }
+
+    const sineResult = {
+      targetRmsDb: sineTargetRmsDb,
+      rmsDb: Number(mSine.rmsDb.toFixed(2)),
+      peakDb: Number(mSine.peakDb.toFixed(2)),
+      centroidHz: Number(mSine.centroidHz.toFixed(1)),
+      midBandRmsDb: Number(midBand.rmsDb.toFixed(2)),
+      rtaPeakDb: Number(rtaPeakPt.db.toFixed(2)),
+      rtaPeakHz: Math.round(rtaPeakPt.effFreqHz || rtaPeakPt.freqHz),
+      pass:
+        Math.abs(mSine.rmsDb - sineTargetRmsDb) <= 0.15 &&
+        Math.abs(mSine.centroidHz - 1000) <= 5 &&
+        Math.abs(midBand.rmsDb - sineTargetRmsDb) <= 0.2 &&
+        Math.abs(rtaPeakPt.db - sineTargetRmsDb) <= 0.3,
+    };
+
+    // --- TEST 2: Ruido rosa plano exacto (síntesis IFFT 1/sqrt(f)) calibrado a -14.0 LUFS ---
+    const rng = makeSeededRng(20260095);
+    const blocks = 14;
+    const pinkBandAcc = new Float64Array(GIBSON_BANDS.length);
+    const pinkSpecAcc = new Float64Array(SPECTRUM_POINTS);
+    let pinkLufsPowAcc = 0;
+
+    const synthPinkBlock = () => {
+      const re = new Float64Array(FFT_SIZE_MAIN);
+      const im = new Float64Array(FFT_SIZE_MAIN);
+      const half = FFT_SIZE_MAIN >> 1;
+      const binHz = sampleRate / FFT_SIZE_MAIN;
+      for (let k = 1; k < half; k++) {
+        const f = k * binHz;
+        if (f < 10 || f > Math.min(22000, sampleRate * 0.48)) continue;
+        const amp = 1 / Math.sqrt(f);
+        const phi = rng() * 2 * Math.PI;
+        re[k] = amp * Math.cos(phi);
+        im[k] = amp * Math.sin(phi);
+        re[FFT_SIZE_MAIN - k] = re[k];
+        im[FFT_SIZE_MAIN - k] = -im[k];
+      }
+      radix2FFT(re, im, true);
+      const out = new Float32Array(FFT_SIZE_MAIN);
+      for (let i = 0; i < FFT_SIZE_MAIN; i++) out[i] = re[i];
+      return out;
+    };
+
+    // Calibra ganancia global del ruido rosa estéreo para clavar -14.0 LUFS
+    const rawBlocksL = [];
+    const rawBlocksR = [];
+    let kPowSum = 0;
+    for (let b = 0; b < blocks; b++) {
+      const bl = synthPinkBlock();
+      const br = synthPinkBlock();
+      rawBlocksL.push(bl);
+      rawBlocksR.push(br);
+      const kl = applyKWeightingBiquads(bl, sampleRate).subarray(FFT_SIZE_MAIN - FFT_SIZE_K);
+      const kr = applyKWeightingBiquads(br, sampleRate).subarray(FFT_SIZE_MAIN - FFT_SIZE_K);
+      let s = 0;
+      for (let i = 0; i < FFT_SIZE_K; i++) s += kl[i] * kl[i] + kr[i] * kr[i];
+      kPowSum += s / FFT_SIZE_K;
+    }
+    const rawLufs = -0.691 + 10 * Math.log10(kPowSum / blocks);
+    const pinkGain = Math.pow(10, (-14.0 - rawLufs) / 20);
+
+    for (let b = 0; b < blocks; b++) {
+      const bl = rawBlocksL[b];
+      const br = rawBlocksR[b];
+      for (let i = 0; i < FFT_SIZE_MAIN; i++) {
+        bl[i] *= pinkGain;
+        br[i] *= pinkGain;
+      }
+      const mPink = evalStereoBlock(bl, br);
+      pinkLufsPowAcc += Math.pow(10, (mPink.momentaryLufs + 0.691) / 10);
+      for (let i = 0; i < GIBSON_BANDS.length; i++) {
+        pinkBandAcc[i] += dbToPower(mPink.bands[i].db);
+      }
+      for (let i = 0; i < SPECTRUM_POINTS; i++) {
+        pinkSpecAcc[i] += dbToPower(mPink.spectrumLog[i].db);
+      }
+    }
+
+    const pinkBandsDb = GIBSON_BANDS.map((b, i) => ({
+      key: b.key,
+      db: Number(powerToDb(pinkBandAcc[i] / blocks).toFixed(2)),
+    }));
+    const bandVals = pinkBandsDb.map((b) => b.db);
+    const pinkBandSpreadDb = Number((Math.max(...bandVals) - Math.min(...bandVals)).toFixed(2));
+
+    const pinkSpecVals = Array.from(pinkSpecAcc, (p) => powerToDb(p / blocks));
+    const pinkRtaSpreadDb = Number((Math.max(...pinkSpecVals) - Math.min(...pinkSpecVals)).toFixed(2));
+    const pinkMeasuredLufs = Number((-0.691 + 10 * Math.log10(pinkLufsPowAcc / blocks)).toFixed(2));
+
+    const pinkResult = {
+      targetLufs: -14.0,
+      measuredLufs: pinkMeasuredLufs,
+      bandsDb: pinkBandsDb,
+      bandSpreadDb: pinkBandSpreadDb,
+      rtaSpreadDb: pinkRtaSpreadDb,
+      pass:
+        Math.abs(pinkMeasuredLufs - -14.0) <= 0.25 &&
+        pinkBandSpreadDb <= 1.2 &&
+        pinkRtaSpreadDb <= 2.2,
+    };
+
+    // --- TEST 3: Validación del Centroide Perceptual sobre instrumentos realistas ---
+    const synthInstrument = (bandTargetDb) => {
+      const re = new Float64Array(FFT_SIZE_MAIN);
+      const im = new Float64Array(FFT_SIZE_MAIN);
+      const half = FFT_SIZE_MAIN >> 1;
+      const binHz = sampleRate / FFT_SIZE_MAIN;
+      for (let k = 1; k < half; k++) {
+        const f = k * binHz;
+        let db = -95;
+        for (let b = 0; b < GIBSON_BANDS.length; b++) {
+          if (f >= GIBSON_BANDS[b].minHz && f <= GIBSON_BANDS[b].maxHz) {
+            db = bandTargetDb[b];
+            break;
+          }
+        }
+        if (db <= -90) continue;
+        // Densidad 1/sqrt(f) escalada por nivel objetivo por octava
+        const amp = Math.pow(10, db / 20) / Math.sqrt(f);
+        const phi = rng() * 2 * Math.PI;
+        re[k] = amp * Math.cos(phi);
+        im[k] = amp * Math.sin(phi);
+        re[FFT_SIZE_MAIN - k] = re[k];
+        im[FFT_SIZE_MAIN - k] = -im[k];
+      }
+      radix2FFT(re, im, true);
+      const out = new Float32Array(FFT_SIZE_MAIN);
+      let maxAbs = 1e-6;
+      for (let i = 0; i < FFT_SIZE_MAIN; i++) {
+        const a = Math.abs(re[i]);
+        if (a > maxAbs) maxAbs = a;
+      }
+      const scale = 0.25 / maxAbs;
+      for (let i = 0; i < FFT_SIZE_MAIN; i++) out[i] = re[i] * scale;
+      return out;
+    };
+
+    // Bandas: [sub, bass, lowMid, mid, presence, brilliance, air]
+    const instTemplates = [
+      { name: "Kick",          target: [-14, -12, -26, -34, -30, -36, -48], minHz: 55,   maxHz: 140 },
+      { name: "Bass",          target: [-18, -12, -22, -30, -38, -46, -54], minHz: 75,   maxHz: 190 },
+      { name: "Rhythm Guitar", target: [-42, -16, -15, -16, -21, -28, -42], minHz: 450,  maxHz: 1300 },
+      { name: "Lead Vocal",    target: [-46, -18, -18, -19, -20, -25, -34], minHz: 700,  maxHz: 2200 },
+      { name: "Snare",         target: [-40, -15, -24, -20, -17, -17, -26], minHz: 800,  maxHz: 2600 },
+      { name: "Hi-Hat",        target: [-56, -48, -44, -34, -22, -15, -16], minHz: 5000, maxHz: 13000 },
+    ];
+
+    const instruments = instTemplates.map((tpl) => {
+      const buf = synthInstrument(tpl.target);
+      const m = evalStereoBlock(buf, buf);
+      const dom = extractDominantBands(m.bands);
+      const hz = Math.round(m.centroidHz);
+      return {
+        name: tpl.name,
+        centroidHz: hz,
+        spreadOctaves: Number(m.spreadOctaves.toFixed(2)),
+        dominant: dom.map((d) => `${d.shortLabel}(~${d.peakHz}Hz)`).join(", "),
+        pass: hz >= tpl.minHz && hz <= tpl.maxHz,
+      };
+    });
+
+    const report = {
+      ok: sineResult.pass && pinkResult.pass && instruments.every((x) => x.pass),
+      sampleRate,
+      fftBlackmanCorrDb: Number((10 * Math.log10(FFT_ONE_SIDED_POWER_CORR)).toFixed(4)),
+      sine1k: sineResult,
+      pinkNoise: pinkResult,
+      instruments,
+    };
+
+    if (log && typeof console !== "undefined") {
+      console.group(`[Owls3D] Auto-Calibración DSP (${report.ok ? "OK" : "REVISAR"}) @ ${sampleRate} Hz`);
+      console.log("Seno 1 kHz @ -14 dBFS:", sineResult);
+      console.log("Ruido Rosa @ -14 LUFS:", {
+        lufs: pinkResult.measuredLufs,
+        bandSpreadDb: pinkResult.bandSpreadDb,
+        rtaSpreadDb: pinkResult.rtaSpreadDb,
+        pass: pinkResult.pass,
+      });
+      console.table(pinkBandsDb);
+      console.table(instruments);
+      console.groupEnd();
+    }
+
+    return report;
+  }
 }
 
 export const audioAnalyzerService = new AudioAnalyzerService();
+
+if (typeof window !== "undefined") {
+  window.owlsCalibrationTest = (opts) => audioAnalyzerService.runCalibrationSelfTest(opts);
+}

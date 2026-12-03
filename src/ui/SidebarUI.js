@@ -521,7 +521,6 @@ export class SidebarUI {
         store.pushHistory(this.singleSliderBefore);
         this.singleSliderBefore = null;
       }
-      this._initInspectorSpectralScanUI();
     };
 
     [this.slPan, this.slVol, this.slSend, this.slY, this.slSize].forEach((sl) => {
@@ -704,7 +703,10 @@ export class SidebarUI {
       }
       this.onTrackVisualChanged();
     });
+
+    this._initInspectorSpectralScanUI();
   }
+
 
   initSliderDoubleClickResets() {
     const resetSingle = (slider, applyFn) => {
@@ -1086,8 +1088,12 @@ export class SidebarUI {
       if (this.inspMeasuredBadge) {
         this.inspMeasuredBadge.textContent = "~ Estimado";
         this.inspMeasuredBadge.className = "measured-badge is-est";
+        this.inspMeasuredBadge.style.color = "";
       }
-      if (this.inspMeasuredMeta) this.inspMeasuredMeta.textContent = "";
+      if (this.inspMeasuredMeta) {
+        this.inspMeasuredMeta.textContent = "";
+        this.inspMeasuredMeta.title = "";
+      }
       this.btnClearMeasured?.classList.add("hidden");
       this.inspScanFeedback?.classList.add("hidden");
       this.syncAutoScanInspectorUI();
@@ -1116,7 +1122,6 @@ export class SidebarUI {
       this.btnToggleShape.disabled = false;
       this.btnQuickEq.disabled = item.locked || !hasEq;
       if (!this.btnQuickEq.classList.contains("applied-flash")) {
-        this.btnQuickEq.textContent = hasEq ? "⚡ Quick EQ Gibson" : "⚡ Sin EQ Eight";
         this.btnQuickEq.textContent = item.eq?.needsConfigure
           ? "⚠ Configurar VST en Live"
           : hasEq ? "⚡ Quick EQ Gibson" : "⚡ Sin EQ Eight";
@@ -1174,23 +1179,39 @@ export class SidebarUI {
       } else {
         this.eqTipBox.classList.add("hidden");
       }
+
       if (this.inspMeasuredBadge) {
         if (mp && Number.isFinite(mp.centroidHz)) {
-          this.inspMeasuredBadge.textContent = "🎙 Medido";
+          this.inspMeasuredBadge.textContent = item._lastScanStatus === "silent-kept" ? "🎙 Medido (prev)" : "🎙 Medido";
           this.inspMeasuredBadge.className = "measured-badge is-measured";
+          this.inspMeasuredBadge.style.color = "";
           const wPct = Math.round((mp.stereoWidth || 0) * 100);
           const cr = Number.isFinite(mp.crestDb) ? `${mp.crestDb.toFixed(1)}dB` : "--";
-          this.inspMeasuredMeta.textContent = `${formatFreq(mp.centroidHz)} · M/S ${wPct}% · Crest ${cr}`;
+          const domShort = Array.isArray(mp.dominantBands) && mp.dominantBands.length > 0
+            ? ` · ${mp.dominantBands.slice(0, 2).map((d) => d.shortLabel).join("+")}`
+            : "";
+          this.inspMeasuredMeta.textContent = `${formatFreq(mp.centroidHz)}${domShort} · M/S ${wPct}%`;
+          const domDetail = Array.isArray(mp.dominantBands) && mp.dominantBands.length > 0
+            ? `\nBandas dominantes: ${mp.dominantBands.map((d) => `${d.label} (~${formatFreq(d.peakHz || 0)})`).join(", ")}`
+            : "";
           this.inspMeasuredMeta.title =
-            item._lastScanStatus === "silent-kept"
-              ? "Último scan en silencio: se conservó la medición anterior"
-              : `Centroide: ${formatFreq(mp.centroidHz)} · Dispersión: ${mp.spreadOctaves ?? "--"} oct · Ancho M/S: ${wPct}% · Crest: ${cr}`;
+            (item._lastScanStatus === "silent-kept"
+              ? "Último scan en silencio: se conservó la medición previa válida.\n"
+              : "") +
+            `Centroide: ${formatFreq(mp.centroidHz)} · Dispersión: ${mp.spreadOctaves ?? "--"} oct · Ancho M/S: ${wPct}% · Crest: ${cr}${domDetail}`;
           this.btnClearMeasured?.classList.remove("hidden");
+        } else if (item._lastScanStatus === "silent") {
+          this.inspMeasuredBadge.textContent = "⏸ En silencio";
+          this.inspMeasuredBadge.className = "measured-badge is-est";
+          this.inspMeasuredBadge.style.color = "#fbbf24";
+          this.inspMeasuredMeta.textContent = "Sin señal (> -26 dBFS) en último scan";
+          this.inspMeasuredMeta.title = "Saltá a una sección donde suene esta pista y usá Re-escanear pendientes.";
+          this.btnClearMeasured?.classList.add("hidden");
         } else {
           this.inspMeasuredBadge.textContent = "~ Estimado";
           this.inspMeasuredBadge.className = "measured-badge is-est";
-          this.inspMeasuredMeta.textContent =
-            item._lastScanStatus === "silent" ? "Sin señal en último scan" : "Por rol / EQ";
+          this.inspMeasuredBadge.style.color = "";
+          this.inspMeasuredMeta.textContent = "Por rol / EQ";
           this.inspMeasuredMeta.title = "";
           this.btnClearMeasured?.classList.add("hidden");
         }
@@ -1445,12 +1466,21 @@ export class SidebarUI {
       ? `${item.dynamics.deviceName || item.dynamics.adapterName}${item.dynamics.hasSidechain ? " · Sidechain activo" : ""}`
       : "";
 
+
     const refBadge = document.createElement("span");
     const measuredDot = document.createElement("span");
-    measuredDot.className = "measured-dot" + (item.measuredProfile ? "" : " hidden");
+    const isSilentPending = !item.measuredProfile && item._lastScanStatus === "silent";
+    measuredDot.className = "measured-dot" + (item.measuredProfile || isSilentPending ? "" : " hidden");
     if (item.measuredProfile) {
       const mp = item.measuredProfile;
-      measuredDot.title = `🎙 Medido: ${formatFreq(mp.centroidHz)} · Ancho M/S ${Math.round((mp.stereoWidth || 0) * 100)}% · Crest ${mp.crestDb ?? "--"} dB`;
+      const domTxt = Array.isArray(mp.dominantBands) && mp.dominantBands.length > 0
+        ? ` · ${mp.dominantBands.slice(0, 2).map((d) => `${d.shortLabel}(~${formatFreq(d.peakHz || 0)})`).join(" + ")}`
+        : "";
+      measuredDot.title = `🎙 Medido: ${formatFreq(mp.centroidHz)}${domTxt} · M/S ${Math.round((mp.stereoWidth || 0) * 100)}% · Crest ${mp.crestDb ?? "--"} dB`;
+    } else if (isSilentPending) {
+      measuredDot.textContent = "⏸";
+      measuredDot.style.cssText = "width:auto;height:auto;background:transparent;box-shadow:none;color:#fbbf24;font-size:10px;line-height:1;";
+      measuredDot.title = "⏸ En silencio en el último Auto-Scan (pendiente de re-escaneo)";
     }
     refBadge.className = "ref-badge" + (item.isReference ? "" : " hidden");
     refBadge.textContent = "REF";
@@ -1804,7 +1834,8 @@ export class SidebarUI {
       const targetBar = Math.max(1, Math.round(1 + pct * (this._timelineMaxBar - 1)));
       abletonService.jumpToBeat((targetBar - 1) * 4);
     });
-
+    store.on("banks-changed", () => this.syncScenesUI());
+    
     this.syncScenesUI();
   }
 
@@ -1987,7 +2018,7 @@ export class SidebarUI {
       ["A", "B", "C", "D"].forEach((b) => {
         const opt = document.createElement("option");
         opt.value = b;
-        opt.textContent = `Banco ${b}`;
+        opt.textContent = store.banks[b] ? `Banco ${b}` : `Banco ${b} (vacío)`;
         if (b === r.bank) opt.selected = true;
         sel.appendChild(opt);
       });

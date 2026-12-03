@@ -42,7 +42,7 @@ export function getTrackBaseY(track) {
   }
   return ROLES[track?.role]?.defaultY ?? 0;
 }
-export const APP_VERSION = "0.0.94";
+export const APP_VERSION = "0.0.95";
 
 const SETTINGS_KEY = "owls3d_settings_v3";
 const SESSIONS_INDEX_KEY = "owls3d_sessions_index_v1";
@@ -81,6 +81,9 @@ function loadSettings() {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
     const merged = { ...DEFAULT_SETTINGS, ...raw };
     if (!SKINS[merged.skin]) merged.skin = "gibson_dark";
+    if (!["performance", "balanced", "ultra"].includes(merged.graphicsQuality)) {
+      merged.graphicsQuality = "balanced";
+    }
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -178,6 +181,7 @@ class Store extends EventTarget {
         centroidHz: 0,
         spreadOctaves: 0,
         bands: [],
+        dominantBands: [],
         spectrumLog: [],
       },
     };
@@ -373,7 +377,19 @@ class Store extends EventTarget {
         ? rawProfile.bands.map((b) => ({
             key: b.key,
             db: r2(b.db) ?? -100,
+            rmsDb: r2(b.rmsDb) ?? r2(b.db) ?? -100,
+            peakHz: Number.isFinite(b.peakHz) ? Math.round(b.peakHz) : null,
             width: r2(b.width) ?? 0,
+          }))
+        : [],
+      dominantBands: Array.isArray(rawProfile.dominantBands)
+        ? rawProfile.dominantBands.slice(0, 3).map((d) => ({
+            key: d.key,
+            label: d.label || d.key,
+            shortLabel: d.shortLabel || String(d.key || "").slice(0, 3).toUpperCase(),
+            db: r2(d.db) ?? -100,
+            peakHz: Number.isFinite(d.peakHz) ? Math.round(d.peakHz) : null,
+            relDb: r2(d.relDb) ?? 0,
           }))
         : [],
     };
