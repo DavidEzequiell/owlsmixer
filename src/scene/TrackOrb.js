@@ -4,6 +4,7 @@ import { loadRoleIconImage } from "../data/roleIcons.js";
 import { store, HALF_H, clamp, panToX, volToZ, sendToZ } from "../store.js";
 import {
   HALF_W, HALF_D, computePsychoRadius, computeTrueDepthZ, abletonMeterToDb,
+  computeMeasuredDeformation,
 } from "../engine/psychoacoustics.js";
 
 const ORB_GEO_SPECS = {
@@ -13,7 +14,7 @@ const ORB_GEO_SPECS = {
 };
 
 // Umbral en dBFS para considerar que una pista tiene señal musical real (filtra noise floor de amplis ~-45 dBFS)
-const SILENCE_GATE_DB = -38;
+const SILENCE_GATE_DB = -44;
 
 const sharedGeoPools = new Map();
 let sharedReverbBoxGeo = null;
@@ -246,6 +247,7 @@ function createOrbFaceSprite({
         skinKey,
       });
       tex.needsUpdate = true;
+      store.emit("stage-needs-render");
     }).catch(() => {});
   }
 
@@ -280,6 +282,19 @@ export class TrackOrb {
     this.mesh.userData.trackItem = item;
     this.group.add(this.mesh);
 
+    // Aura de enmascaramiento proporcional al choque espectral real (reutiliza geos.sphere)
+    this.maskAura = new THREE.Mesh(
+      geos.sphere,
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.BackSide,
+      })
+    );
+    this.maskAura.visible = false;
+    this.group.add(this.maskAura);
     // Cubo translúcido de Reverb (Visual 36 / 100 de David Gibson)
     const revMat = new THREE.MeshBasicMaterial({
       color: skinScene.reverbCube,
@@ -384,19 +399,40 @@ export class TrackOrb {
     this._wasPlaying = false;
     this._lastAudibleAt = 0;
     this._silenceVis = 1.0;
+    this._wasPlaying = false;
+    this._lastAudibleAt = 0;
+    this._silenceVis = 1.0;
     this._lastLabelKey = "";
+    this._lastColorHex = String(item.colorHex || "").toLowerCase();
+    this._syncCache = { valid: false };
     this.label = null;
     this.rebuildLabel();
   }
 
+  invalidateCache() {
+    this._syncCache.valid = false;
+  
+  }
+
   setMacroState(state = null) {
+    const prev = this._macroState;
+    const changed =
+      Boolean(prev) !== Boolean(state) ||
+      (prev && state && (
+        prev.visible !== state.visible ||
+        prev.isGhost !== state.isGhost ||
+        prev.isMacro !== state.isMacro ||
+        prev.childCount !== state.childCount
+      ));
     this._macroState = state;
     this.isGhost = Boolean(state?.isGhost);
+    if (changed) this._syncCache.valid = false;
   }
 
   applyQuality(qualityKey = "balanced") {
     const geos = getSharedOrbGeos(qualityKey);
     this.mesh.geometry = geos.sphere;
+    this.maskAura.geometry = geos.sphere;
     this.shadowDisc.geometry = geos.shadow;
     this.ring.geometry = geos.ring;
     this.lockRing.geometry = geos.lockRing;
@@ -405,6 +441,7 @@ export class TrackOrb {
     this.carveRing.geometry = geos.carveRing;
     this.refRing.geometry = geos.busOrbit;
     if (this.busOrbit) this.busOrbit.geometry = geos.busOrbit;
+    this._syncCache.valid = false;
   }
 
   rebuildLabel() {
@@ -452,15 +489,20 @@ export class TrackOrb {
     this.reverbCube.material.color.setHex(skinScene.reverbCube);
     this.reverbWire.material.color.setHex(skinScene.reverbCube);
     this.rebuildLabel();
+    this._syncCache.valid = false;
   }
 
   updateColor(hex) {
+    const norm = String(hex || "").toLowerCase();
+    if (norm === this._lastColorHex) return;
+    this._lastColorHex = norm;
     const col = new THREE.Color(hex);
     this.mesh.material.color.copy(col);
     this.mesh.material.emissive.copy(col);
     this.dropLine.material.color.copy(col);
     this.ring.material.color.copy(col);
     if (this.busOrbit) this.busOrbit.material.color.copy(col);
+    this._syncCache.valid = false;
   }
 
   getBaseRadius() {
@@ -510,7 +552,7 @@ export class TrackOrb {
     // Auto-ocultar / desvanecer pistas sin clip activo ni señal musical durante Play (nunca aplica a fantasmas ni REF)
     if (settings.autoFadeSilent && isPlaying && !this.isGhost && !item.isReference && !item.isVirtualMacro) {
       if (!this._wasPlaying) {
-        this._lastAudibleAt = now - 1150;
+        this._lastAudibleAt = now - 1600;
       }
 
       const hasArrClips = Array.isArray(item.clipRanges) && item.clipRanges.length > 0;
@@ -524,24 +566,21 @@ export class TrackOrb {
         inTimelineClip = item.clipRanges.some((r) => beat >= r.start - 0.15 && beat <= r.end + 1.0);
       }
 
-      if (isSelected || item.isDragging) {
+      const meterDb = abletonMeterToDb(Math.max(item.meter || 0, item.smoothMeter || 0));
+      const hasAudio = Number.isFinite(meterDb) && meterDb > SILENCE_GATE_DB;
+      const hasStrongAudio = Number.isFinite(meterDb) && meterDb > -34;
+
+      if (isSelected || item.isDragging || (inTimelineClip && hasAudio) || hasStrongAudio) {
         this._lastAudibleAt = now;
-        this._silenceVis = Math.min(1, this._silenceVis + (1 - this._silenceVis) * 0.40 + 0.06);
+        this._silenceVis = Math.min(1, this._silenceVis + (1 - this._silenceVis) * 0.45 + 0.08);
       } else if (!inTimelineClip) {
-        this._silenceVis = Math.max(0, this._silenceVis - 0.09);
+        this._silenceVis = Math.max(0, this._silenceVis - 0.10);
       } else {
-        const meterDb = abletonMeterToDb(Math.max(item.meter || 0, item.smoothMeter || 0));
-        const hasAudio = Number.isFinite(meterDb) && meterDb > SILENCE_GATE_DB;
-        if (hasAudio) {
-          this._lastAudibleAt = now;
-          this._silenceVis = Math.min(1, this._silenceVis + (1 - this._silenceVis) * 0.40 + 0.06);
+        const silentMs = now - this._lastAudibleAt;
+        if (silentMs <= 1800) {
+          this._silenceVis = Math.min(1, this._silenceVis + 0.08);
         } else {
-          const silentMs = now - this._lastAudibleAt;
-          if (silentMs <= 1400) {
-            this._silenceVis = Math.min(1, this._silenceVis + 0.08);
-          } else {
-            this._silenceVis = clamp(1 - (silentMs - 1400) / 700, 0, 1);
-          }
+          this._silenceVis = clamp(1 - (silentMs - 1800) / 650, 0, 1);
         }
       }
     } else {
@@ -570,13 +609,21 @@ export class TrackOrb {
     const pulse = this.isGhost ? 1 : 1 + (isSilent ? 0 : (item.smoothMeter || 0) * 0.22);
     const fadeScale = 0.78 + 0.22 * silenceFade;
 
-    let rx = baseR * pulse * fadeScale;
-    let ry = baseR * pulse * fadeScale;
-    let rz = baseR * pulse * fadeScale;
+    const measuredDef = computeMeasuredDeformation(item);
+    let rx = Math.min(2.75, baseR * measuredDef.scaleX * pulse) * fadeScale;
+    let ry = Math.min(2.35, baseR * measuredDef.scaleY * pulse) * fadeScale;
+    let rz = Math.min(2.0, baseR * measuredDef.scaleZ * pulse) * fadeScale;
     if (item.shape === "oblong") {
-      rx = Math.min(2.6, baseR * 1.75 * pulse) * fadeScale;
-      ry = baseR * 0.56 * pulse * fadeScale;
-      rz = baseR * 0.68 * pulse * fadeScale;
+      if (measuredDef.hasMeasured) {
+        // Conserva apertura M/S y altura por octavas reales con ligero acento oblongo
+        rx = Math.min(2.75, baseR * Math.max(1.55, measuredDef.scaleX * 1.10) * pulse) * fadeScale;
+        ry = Math.min(2.20, baseR * clamp(measuredDef.scaleY * 0.90, 0.62, 1.72) * pulse) * fadeScale;
+        rz = baseR * Math.min(0.76, measuredDef.scaleZ * 0.78) * pulse * fadeScale;
+      } else {
+        rx = Math.min(2.6, baseR * 1.75 * pulse) * fadeScale;
+        ry = baseR * 0.68 * pulse * fadeScale;
+        rz = baseR * 0.68 * pulse * fadeScale;
+      }
     }
 
     const padX = Math.min(rx, HALF_W * 0.65);
@@ -596,6 +643,7 @@ export class TrackOrb {
       this.mesh.material.opacity = 0.14;
       this.mesh.material.emissiveIntensity = 0.08;
       this.reverbCube.visible = false;
+      this.maskAura.visible = false;
       this.lockRing.visible = false;
       this.lockCageA.visible = false;
       this.lockCageB.visible = false;
@@ -694,7 +742,28 @@ export class TrackOrb {
         this.carveRing.material.opacity = (isSelected ? 0.52 : 0.30) * silenceFade;
       }
     }
-
+    // Aura de enmascaramiento proporcional al choque espectral real (7 bandas o Bark)
+    // Aura de enmascaramiento proporcional al choque espectral real (7 bandas o Bark)
+    const maskInfo = !isSilent && settings.showCollisions !== false
+      ? store.mixAnalysis?.trackMasking?.[item.id]
+      : null;
+    const maskSev = maskInfo?.severity || 0;
+    const showMaskAura = maskSev >= 0.34;
+    this.maskAura.visible = showMaskAura;
+    if (showMaskAura) {
+      const auraPulse = isPlaying ? 1 + Math.sin(now * 0.0055) * 0.028 * maskSev : 1;
+      const expand = (1.05 + maskSev * 0.14) * auraPulse;
+      this.maskAura.position.set(x, y, z);
+      this.maskAura.scale.set(rx * expand, ry * expand, rz * expand);
+      const auraHex = maskInfo.isLowMud
+        ? 0xf97316
+        : maskSev >= 0.65
+          ? 0xef4444
+          : 0xf59e0b;
+      this.maskAura.material.color.setHex(auraHex);
+      const maskedBoost = maskInfo.isMasked ? 1.12 : 0.82;
+      this.maskAura.material.opacity = clamp((0.06 + maskSev * 0.17) * maskedBoost, 0.05, 0.26) * silenceFade;
+    }
     const showShadows = settings.showFloorShadows !== false && settings.graphicsQuality !== "performance";
     const showGuides = settings.showDropLines !== false;
 
@@ -781,7 +850,9 @@ export class TrackOrb {
 
   // Libera únicamente materiales/buffers exclusivos de esta pista (nunca las geometrías compartidas)
   dispose() {
+    
     this.mesh.material.dispose();
+    this.maskAura.material.dispose();
     this.reverbCube.material.dispose();
     this.reverbWire.material.dispose();
     this.dropLine.geometry.dispose();

@@ -87,7 +87,33 @@ export class HudUI {
     this.hudMeterR = document.getElementById("hud-meter-r");
     this.hudMasterDb = document.getElementById("hud-master-db");
     this.hudMasterClip = document.getElementById("hud-master-clip");
+    this.hudLiveBadge = document.getElementById("hud-audio-live-badge");
+    if (!this.hudLiveBadge && this.btnMasterMeter) {
+      this.hudLiveBadge = document.createElement("span");
+      this.hudLiveBadge.id = "hud-audio-live-badge";
+      this.hudLiveBadge.className = "audio-live-badge hidden";
+      this.hudLiveBadge.textContent = "🎙 LIVE";
+      this.btnMasterMeter.prepend(this.hudLiveBadge);
+    }
 
+    this.btnMasterMono = document.getElementById("btn-master-mono");
+    if (!this.btnMasterMono && this.btnMasterMeter?.parentElement) {
+      this.btnMasterMono = document.createElement("button");
+      this.btnMasterMono.type = "button";
+      this.btnMasterMono.id = "btn-master-mono";
+      this.btnMasterMono.className = "mini-btn mono-check-btn";
+      this.btnMasterMono.textContent = "MONO";
+      this.btnMasterMono.title = "Alternar escucha en Mono (requiere Utility nativo en el Master de Live)";
+      this.btnMasterMeter.parentElement.insertBefore(this.btnMasterMono, this.btnMasterMeter.nextSibling);
+    }
+
+    this.btnMasterMono?.addEventListener("click", async () => {
+      this.btnMasterMono.blur();
+      const res = await abletonService.toggleMasterMono();
+      if (res && !res.ok && res.summary) {
+        this._showMonoToast(res.summary);
+      }
+    });
     // Menú Capas + Freeze
     this.layersDropdown = document.getElementById("layers-dropdown");
     this.btnLayersMenu = document.getElementById("btn-layers-menu");
@@ -367,6 +393,15 @@ export class HudUI {
 
     this._initBusySpinner();
     if (typeof store.on === "function") {
+      store.on("audio-real-state", () => this.updateMasterMeter());
+      this._lastHudAudioAt = 0;
+      store.on("audio-real-frame", () => {
+        const now = performance.now();
+        if (now - this._lastHudAudioAt < 66) return;
+        this._lastHudAudioAt = now;
+        this.updateMasterMeter();
+      });
+      store.on("master-mono-changed", () => this.syncMasterMonoUI());
       store.on("busy-state", (info) => this.setBusyState(info?.busy, info?.label));
       store.on("view-mode", () => this.syncViewModeUI());
       store.on("macro-changed", () => this.syncMacroBreadcrumbUI());
@@ -391,6 +426,7 @@ export class HudUI {
     this.syncFlashUI();
     this.syncWindowsMenuUI();
     this.updateMasterMeter();
+    this.syncMasterMonoUI();
   }
   _ensureExtraLayerControls() {
     if (!this.layersPopover) return;
@@ -512,6 +548,52 @@ export class HudUI {
 
   updateMasterMeter() {
     if (!this.hudMeterL || !this.hudMeterR || !this.hudMasterDb) return;
+
+    const realConnected = store.isAudioRealConnected();
+    if (this.hudLiveBadge) {
+      this.hudLiveBadge.classList.toggle("hidden", !realConnected);
+      const isSilent = store.audioReal.status === "silent";
+      this.hudLiveBadge.classList.toggle("is-silent", isSilent);
+      this.hudLiveBadge.textContent = isSilent ? "🎙 SIL" : "🎙 LIVE";
+    }
+    this.btnMasterMeter?.classList.toggle("is-audio-live", realConnected);
+
+    if (realConnected) {
+      const rm = store.audioReal.metrics || {};
+      const pctL = dbToMeterPct(rm.peakLDb);
+      const pctR = dbToMeterPct(rm.peakRDb);
+
+      this.hudMeterL.style.width = `${pctL.toFixed(1)}%`;
+      this.hudMeterR.style.width = `${pctR.toFixed(1)}%`;
+
+      if (!Number.isFinite(rm.peakDb) || rm.peakDb <= -59) {
+        this.hudMasterDb.textContent = "-∞ dB";
+      } else {
+        this.hudMasterDb.textContent = `${rm.peakDb.toFixed(1)} dB`;
+      }
+
+      const isClip =
+        (Number.isFinite(rm.truePeakDb) && rm.truePeakDb >= -0.1) ||
+        (Number.isFinite(rm.peakDb) && rm.peakDb >= -0.1);
+      this.hudMasterClip?.classList.toggle("hidden", !isClip);
+
+      if (this.btnMasterMeter) {
+        const stLufs = Number.isFinite(rm.shortTermLufs) ? `${rm.shortTermLufs.toFixed(1)} LUFS` : "-- LUFS";
+        const momLufs = Number.isFinite(rm.momentaryLufs) ? `${rm.momentaryLufs.toFixed(1)} LUFS` : "--";
+        const crest = rm.crestDb > 0.1 ? `${rm.crestDb.toFixed(1)} dB` : "--";
+        const corr = Number.isFinite(rm.correlation)
+          ? `${rm.correlation >= 0 ? "+" : ""}${rm.correlation.toFixed(2)}`
+          : "--";
+        const widthPct = Math.round(Math.min(150, (rm.stereoWidth || 0) * 100));
+        this.btnMasterMeter.title =
+          `🎙 LIVE · ${store.audioReal.deviceLabel || "Audio Real"}\n` +
+          `Peak: ${this.hudMasterDb.textContent} · ST: ${stLufs} (Mom: ${momLufs})\n` +
+          `Crest: ${crest} · Corr: ${corr} · Ancho M/S: ${widthPct}%\n` +
+          `Clic para abrir Espacio & LUFS`;
+      }
+      return;
+    }
+
     const m = store.masterStats || {};
 
     if (!m.connected) {
@@ -736,5 +818,35 @@ export class HudUI {
     const hidden = document.body.classList.toggle("sidebar-hidden");
     this.btnToggleSidebar.classList.toggle("active", hidden);
     window.dispatchEvent(new Event("resize"));
+  }
+
+  syncMasterMonoUI() {
+    if (!this.btnMasterMono) return;
+    const mm = store.masterMono || {};
+    const connected = Boolean(mm.connected);
+    const active = Boolean(mm.active);
+
+    this.btnMasterMono.classList.toggle("mono-on", active);
+    this.btnMasterMono.classList.toggle("mono-unlinked", !connected);
+    this.btnMasterMono.textContent = active ? "MONO ON" : "MONO";
+    this.btnMasterMono.title = connected
+      ? active
+        ? `Escucha en MONO activa (${mm.deviceName || "Utility"} en Master) · Clic para volver a Estéreo`
+        : `MONO Check (${mm.deviceName || "Utility"} en Master) · Clic para escuchar en Mono`
+      : "MONO Check: agregá un Utility nativo en el Master de Ableton y tocá ↻";
+  }
+
+  _showMonoToast(msg) {
+    if (this.busyPill && this.busyLabel) {
+      clearTimeout(this._monoToastTimer);
+      this.busyLabel.textContent = msg;
+      const sp = this.busyPill.querySelector(".owls-spinner");
+      if (sp) sp.style.display = "none";
+      this.busyPill.classList.remove("hidden");
+      this._monoToastTimer = setTimeout(() => {
+        this.busyPill?.classList.add("hidden");
+        if (sp) sp.style.display = "";
+      }, 4200);
+    }
   }
 };

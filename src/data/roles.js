@@ -99,7 +99,7 @@ export const ROLES = {
     defaultY: 0.85,
     sizeFactor: 1.15,
     shape: "sphere",
-    keywords: ["lead", "solo", "punteo"],
+    keywords: ["punteo", "solo"],
     eqTip: "Lead Guitar: +1-3kHz para cortar en la mezcla (ojo con la irritación en 3-4kHz 'chainsaw'). Compresión suma sustain."
   },
   lead_vox: {
@@ -117,7 +117,7 @@ export const ROLES = {
     defaultY: 1.35,
     sizeFactor: 0.90,
     shape: "oblong",
-    keywords: ["back", "bgv", "coro", "whisper", "susurr", "harm"],
+    keywords: ["backing", "background", "bgv", "coro", "whisper", "susurr", "harm", "back"],
     eqTip: "BGV (Visual 191-194): Doblar o usar Fattening en estéreo (10:00-2:00 o L/R) para despejar la Lead Vocal en el centro."
   },
   piano_keys: {
@@ -183,9 +183,44 @@ export function getRoleIconKey(role, isGroup = false) {
 
 export function autoDetectRole(name, isGroup = false) {
   if (isGroup) return "bus";
-  const lower = (name || "").toLowerCase();
+  const lower = String(name || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  const hasWord = (word) => new RegExp(`(?:^|[\\s_\\-./()])${word}(?:$|[\\s_\\-./()0-9])`).test(lower);
+
+  // 1) Backing / coros SIEMPRE antes que vox / voice / lead
+  const isBacking =
+    lower.includes("backing") ||
+    lower.includes("background") ||
+    lower.includes("bgv") ||
+    lower.includes("coro") ||
+    lower.includes("whisper") ||
+    lower.includes("susurr") ||
+    lower.includes("harm") ||
+    hasWord("bg") ||
+    (hasWord("back") && (lower.includes("vox") || lower.includes("voc") || lower.includes("voz") || lower.includes("voice")));
+  if (isBacking) return "backing_vox";
+
+  // 2) Lead Guitar explícito (antes de lead genérico)
+  const hasGuitarKw =
+    lower.includes("gtr") ||
+    lower.includes("guitar") ||
+    lower.includes("guit") ||
+    lower.includes("punteo");
+  if (hasGuitarKw && (hasWord("lead") || hasWord("solo") || lower.includes("punteo"))) {
+    return "lead_gtr";
+  }
+
+  // 3) Lead / Main siempre a lead_vox
+  if (hasWord("lead") || hasWord("main")) {
+    return "lead_vox";
+  }
+
+  // 4) Resto de roles por keywords
   for (const [key, cfg] of Object.entries(ROLES)) {
-    if (key === "bus") continue;
+    if (key === "bus" || key === "backing_vox") continue;
     if (cfg.keywords.some((kw) => lower.includes(kw))) return key;
   }
   return "other";

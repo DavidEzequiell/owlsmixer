@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Owls 3D Mixer — The Art of Mixing for Ableton</title>
   <link rel="stylesheet" href="./styles.css?v=0.0.9" />
-  
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Ccircle cx='22' cy='28' r='10' fill='%2338bdf8'/%3E%3Ccircle cx='42' cy='28' r='10' fill='%2338bdf8'/%3E%3Ccircle cx='22' cy='28' r='4' fill='%230f172a'/%3E%3Ccircle cx='42' cy='28' r='4' fill='%230f172a'/%3E%3Cpolygon points='32,33 27,43 37,43' fill='%23fbbf24'/%3E%3C/svg%3E" />
+
   <script type="importmap">
     {
       "imports": {
@@ -742,16 +743,8 @@
       </div>
 
       <!-- Pestaña Instrucciones y Atajos -->
-      <div id="tab-manual" class="modal-body hidden">
+     <div id="tab-manual" class="modal-body hidden">
         <div id="manual-diagram-slot" class="manual-diagram-slot">
-          <img
-            id="manual-diagram-img"
-            src="./assets/manual_diagram.png"
-            alt="Diagrama de ejes de Owls 3D Mixer"
-            class="manual-diagram-img hidden"
-            onload="this.classList.remove('hidden'); this.nextElementSibling?.classList.add('hidden');"
-            onerror="this.classList.add('hidden');"
-          />
           <svg viewBox="0 0 560 225" class="manual-axes-svg" role="img" aria-label="Diagrama de ejes X, Y y Z">
             <rect width="560" height="225" rx="8" fill="#0b1120"/>
             <polygon points="105,34 335,34 375,186 65,186" fill="rgba(59,130,246,0.06)" stroke="rgba(148,163,184,0.38)" stroke-width="1.2"/>

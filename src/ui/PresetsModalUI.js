@@ -22,6 +22,8 @@ export class PresetsModalUI {
     this.chkRelative = relControls.chkRelative;
     this.relWrap = relControls.wrap;
     this.relMetaEl = relControls.metaEl;
+    this.chkProtectAuto = relControls.chkProtectAuto;
+    this.autoMetaEl = relControls.autoMetaEl;
 
     // Modal Visor PDF
     this.pdfModal = document.getElementById("pdf-modal");
@@ -42,21 +44,28 @@ export class PresetsModalUI {
       wrap.id = "preset-relative-wrap";
       wrap.style.cssText =
         "margin:8px 0 6px;padding:6px 8px;border-radius:6px;border:1px solid var(--border, rgba(148,163,184,0.28));" +
-        "background:rgba(148,163,184,0.07);display:flex;flex-direction:column;gap:3px;";
+        "background:rgba(148,163,184,0.07);display:flex;flex-direction:column;gap:4px;";
       wrap.innerHTML = `
         <label style="display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:600;cursor:pointer;user-select:none;">
           <input type="checkbox" id="chk-preset-relative" />
           <span>Mantener volumen promedio actual (relativo)</span>
         </label>
         <div id="preset-relative-meta" style="font-size:10.5px;opacity:0.78;padding-left:20px;"></div>
+        <label style="display:flex;align-items:center;gap:7px;font-size:11px;font-weight:600;cursor:pointer;user-select:none;padding-top:3px;border-top:1px solid var(--border, rgba(148,163,184,0.18));">
+          <input type="checkbox" id="chk-preset-protect-auto" checked />
+          <span>⚡ Proteger parámetros con automatización en Live</span>
+        </label>
+        <div id="preset-auto-meta" style="font-size:10px;opacity:0.8;padding-left:20px;"></div>
       `;
       this.btnApply.parentElement.insertBefore(wrap, this.btnApply);
     }
 
     const chkRelative = document.getElementById("chk-preset-relative");
     const metaEl = document.getElementById("preset-relative-meta");
+    const chkProtectAuto = document.getElementById("chk-preset-protect-auto");
+    const autoMetaEl = document.getElementById("preset-auto-meta");
     if (chkRelative) chkRelative.checked = Boolean(store.settings.presetRelativeVol);
-    return { wrap, chkRelative, metaEl };
+    return { wrap, chkRelative, metaEl, chkProtectAuto, autoMetaEl };
   }
 
   populatePresets() {
@@ -102,17 +111,43 @@ export class PresetsModalUI {
       if (e.target === this.pdfModal) this.closePdf();
     });
 
+    store.on("track-automation-changed", () => {
+      if (this.isOpen()) this.refreshMeta();
+    });
+
+    this.chkProtectAuto?.addEventListener("change", () => {
+      this.chkProtectAuto.blur();
+      this.refreshMeta();
+    });
+
     this.btnApply.addEventListener("click", async () => {
       this.btnApply.blur();
       const preset = PRESETS[this.select.value];
       if (!preset || this.btnApply.disabled) return;
 
       const relativeVolume = Boolean(this.chkRelative?.checked) && !preset.isDefaultDry;
+      const protectAutomated = this.chkProtectAuto ? Boolean(this.chkProtectAuto.checked) : true;
+
+      const eligible = preset.isDefaultDry
+        ? store.tracks.filter((t) => !t.locked && !t.isGroup && !t.isReference)
+        : store.tracks.filter((t) => !t.locked && !t.isGroup && !t.isReference && preset.roles?.[t.role]);
+      const autoTracks = store.getAutomatedTracks(eligible);
+
+      if (autoTracks.length > 0 && !protectAutomated) {
+        const names = autoTracks.slice(0, 5).map((t) => t.name).join(", ") +
+          (autoTracks.length > 5 ? ` (+${autoTracks.length - 5})` : "");
+        const ok = window.confirm(
+          `Vas a sobrescribir parámetros con automatización activa en Live (⚡Auto) en ${autoTracks.length} pista(s):\n` +
+          `${names}\n\nEsto desactivará temporalmente su automatización en Live. ¿Continuar?`
+        );
+        if (!ok) return;
+      }
+
       const prevText = this.btnApply.textContent;
       this.btnApply.disabled = true;
       this.btnApply.textContent = "Aplicando...";
       try {
-        const applied = await abletonService.applyPreset(preset, { relativeVolume });
+        const applied = await abletonService.applyPreset(preset, { relativeVolume, protectAutomated });
         if (applied) {
           this.onPresetApplied?.();
           this.refreshMeta();
@@ -152,6 +187,23 @@ export class PresetsModalUI {
         this.relMetaEl.textContent =
           `Promedio actual (${relInfo.matchedCount} pistas): ${relInfo.avgCurrentDb.toFixed(1)} dB · ` +
           `Offset aplicado: ${sign}${relInfo.offsetDb.toFixed(1)} dB`;
+      }
+    }
+
+    if (this.autoMetaEl) {
+      const eligible = isDry
+        ? store.tracks.filter((t) => !t.locked && !t.isGroup && !t.isReference)
+        : store.tracks.filter((t) => !t.locked && !t.isGroup && !t.isReference && p.roles?.[t.role]);
+      const autoTracks = store.getAutomatedTracks(eligible);
+      if (autoTracks.length === 0) {
+        this.autoMetaEl.textContent = "Sin pistas automatizadas afectadas por este preset.";
+        this.autoMetaEl.style.color = "";
+      } else {
+        const protectOn = this.chkProtectAuto ? Boolean(this.chkProtectAuto.checked) : true;
+        this.autoMetaEl.textContent = protectOn
+          ? `⚡ ${autoTracks.length} pista(s) con automatización en Live: sus parámetros automatizados se conservarán intactos.`
+          : `⚠ ${autoTracks.length} pista(s) con automatización en Live serán sobrescritas (pedirá confirmación).`;
+        this.autoMetaEl.style.color = protectOn ? "#86efac" : "#fbbf24";
       }
     }
 

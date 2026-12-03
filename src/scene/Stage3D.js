@@ -104,24 +104,82 @@ export class Stage3D {
     });
     this.eqWindow = new EqWindow3D(this.scene);
 
+    // Dirty flags para coalescing de escena y render on-demand sin duplicados
+    this._dirtyAllOrbs = true;
+    this._dirtyMacro = false;
+    this._dirtyCluster = true;
+    this._dirtyEq = false;
+    this._dirtyOrbIds = new Set();
+    this._needsRender = true;
+    this._renderUntil = performance.now() + 800;
+
     this.applyQuality(store.settings.graphicsQuality || "balanced");
 
-    store.on("settings", (s) => {
-    const nextQ = s?.graphicsQuality || "balanced";
-    if (nextQ !== this._activeQuality) this.applyQuality(nextQ);
-    this.applyStageSettings();
-    });
-
-    store.on("view-mode", (mode) => this.applyViewMode(mode));
-    store.on("macro-changed", () => this.updateAllOrbs());
-    store.on("groups", () => this.updateAllOrbs());
-    store.on("track-changed", (t) => {
-      if (t) this.updateOrb(t);
-      else this.updateAllOrbs();
+    store.on("stage-needs-render", () => this.requestRender(250));
+    store.on("audio-real-frame", () => {
+      if (store.viewMode === "eq") this.requestRender(160);
     });
 
     window.addEventListener("resize", () => this.resize());
     this.startLoop();
+  }
+
+  requestRender(graceMs = 300) {
+    this._needsRender = true;
+    const target = performance.now() + graceMs;
+    if (target > this._renderUntil) this._renderUntil = target;
+  }
+
+  applyQualityIfNeeded(qualityKey = "balanced") {
+    const key = GRAPHICS_QUALITY_PRESETS[qualityKey] ? qualityKey : "balanced";
+    if (key !== this._activeQuality) this.applyQuality(key);
+  }
+
+  markDirty({ allOrbs = false, macro = false, cluster = false, eq = false, orbId = null } = {}) {
+    if (allOrbs) this._dirtyAllOrbs = true;
+    if (macro) this._dirtyMacro = true;
+    if (cluster) this._dirtyCluster = true;
+    if (eq) this._dirtyEq = true;
+    if (orbId !== null && orbId !== undefined) this._dirtyOrbIds.add(String(orbId));
+    this.requestRender(350);
+  }
+
+  flushDirty() {
+    if (this._dirtyAllOrbs) {
+      this._dirtyAllOrbs = false;
+      this._dirtyMacro = false;
+      this._dirtyOrbIds.clear();
+      this.syncMacroSceneState();
+      const anySolo = store.tracks.some((t) => t.solo);
+      this._forEachOrb((orb) => orb.sync(this.camera, anySolo));
+      this._dirtyCluster = true;
+      if (store.viewMode === "eq") this._dirtyEq = true;
+    } else {
+      if (this._dirtyMacro) {
+        this._dirtyMacro = false;
+        this.syncMacroSceneState();
+      }
+      if (this._dirtyOrbIds.size > 0) {
+        const anySolo = store.tracks.some((t) => t.solo);
+        for (const id of this._dirtyOrbIds) {
+          const orb = this.orbs.get(id) || this.virtualMacroOrbs.get(id);
+          if (orb) orb.sync(this.camera, anySolo);
+        }
+        this._dirtyOrbIds.clear();
+        if (store.viewMode === "macro") {
+          this.virtualMacroOrbs.forEach((vOrb) => vOrb.sync(this.camera, anySolo));
+        }
+      }
+    }
+
+    if (this._dirtyCluster) {
+      this._dirtyCluster = false;
+      this.updateCluster();
+    }
+    if (this._dirtyEq) {
+      this._dirtyEq = false;
+      if (store.viewMode === "eq") this.eqWindow.sync();
+    }
   }
 
   applyQuality(qualityKey = "balanced") {
@@ -435,8 +493,14 @@ export class Stage3D {
   }
 
   buildClusterVisuals(s) {
+    this._clusterMaxTracks = 64;
+    this._clusterBuf = new Float32Array(this._clusterMaxTracks * 2 * 3);
+    const clusterGeo = new THREE.BufferGeometry();
+    clusterGeo.setAttribute("position", new THREE.BufferAttribute(this._clusterBuf, 3));
+    clusterGeo.setDrawRange(0, 0);
     this.clusterLineMat = new THREE.LineBasicMaterial({ color: s.clusterLine, transparent: true, opacity: 0.72 });
-    this.clusterLines = new THREE.LineSegments(new THREE.BufferGeometry(), this.clusterLineMat);
+    this.clusterLines = new THREE.LineSegments(clusterGeo, this.clusterLineMat);
+    this.clusterLines.frustumCulled = false;
     this.clusterLines.visible = false;
     this.scene.add(this.clusterLines);
 
@@ -447,9 +511,15 @@ export class Stage3D {
     this.centroidMarker.visible = false;
     this.scene.add(this.centroidMarker);
 
-    // Detector visual de colisiones / enmascaramiento (geometría y materiales reutilizados)
+    // Detector visual de colisiones / enmascaramiento (buffers y geometría reutilizados Zero-GC)
+    this._colMaxPairs = 16;
+    this._colBuf = new Float32Array(this._colMaxPairs * 2 * 3);
+    const colGeo = new THREE.BufferGeometry();
+    colGeo.setAttribute("position", new THREE.BufferAttribute(this._colBuf, 3));
+    colGeo.setDrawRange(0, 0);
     this.collisionLineMat = new THREE.LineBasicMaterial({ color: 0xff4d4d, transparent: true, opacity: 0.85 });
-    this.collisionLines = new THREE.LineSegments(new THREE.BufferGeometry(), this.collisionLineMat);
+    this.collisionLines = new THREE.LineSegments(colGeo, this.collisionLineMat);
+    this.collisionLines.frustumCulled = false;
     this.collisionLines.visible = false;
     this.scene.add(this.collisionLines);
 
@@ -486,6 +556,7 @@ export class Stage3D {
     this.rebuildGrids(s);
 
     this._forEachOrb((orb) => orb.applySkin(s));
+    this.requestRender(300);
   }
 
   applyStageSettings() {
@@ -727,6 +798,10 @@ export class Stage3D {
   }
 
   updateOrb(item) {
+    if (!item) {
+      this.markDirty({ allOrbs: true });
+      return;
+    }
     if (store.viewMode === "macro") {
       this.syncMacroSceneState();
     }
@@ -735,28 +810,30 @@ export class Stage3D {
     if (store.viewMode === "macro") {
       this.virtualMacroOrbs.forEach((vOrb) => vOrb.sync(this.camera));
     }
-    this.updateCluster();
+    this._dirtyCluster = true;
+    this.requestRender(300);
   }
 
   rebuildOrbLabel(item) {
     const orb = this.orbs.get(item.id) || this.virtualMacroOrbs.get(item.id);
     if (orb) {
       orb.rebuildLabel();
-      orb.sync(this.camera);
+      orb.invalidateCache();
+      this._dirtyOrbIds.add(String(item.id));
+      this.requestRender(350);
     }
   }
 
   updateOrbColor(item) {
     const orb = this.orbs.get(item.id) || this.virtualMacroOrbs.get(item.id);
-    if (orb) orb.updateColor(item.colorHex);
+    if (orb) {
+      orb.updateColor(item.colorHex);
+      this.requestRender(250);
+    }
   }
 
   updateAllOrbs() {
-    this.syncMacroSceneState();
-    const anySolo = store.tracks.some((t) => t.solo);
-    this._forEachOrb((orb) => orb.sync(this.camera, anySolo));
-    this.updateCluster();
-    if (store.viewMode === "eq") this.eqWindow.sync();
+    this.markDirty({ allOrbs: true });
   }
 
   updateCluster() {
@@ -778,22 +855,37 @@ export class Stage3D {
       return;
     }
 
-    const center = new THREE.Vector3();
-    selOrbs.forEach((o) => center.add(o.mesh.position));
-    center.divideScalar(selOrbs.length);
+    if (selOrbs.length > this._clusterMaxTracks) {
+      this._clusterMaxTracks = selOrbs.length + 16;
+      this._clusterBuf = new Float32Array(this._clusterMaxTracks * 2 * 3);
+      this.clusterLines.geometry.setAttribute("position", new THREE.BufferAttribute(this._clusterBuf, 3));
+    }
 
-    const pts = [];
-    selOrbs.forEach((o) => {
-      pts.push(center.x, center.y, center.z, o.mesh.position.x, o.mesh.position.y, o.mesh.position.z);
-    });
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < selOrbs.length; i++) {
+      const p = selOrbs[i].mesh.position;
+      cx += p.x;
+      cy += p.y;
+      cz += p.z;
+    }
+    cx /= selOrbs.length;
+    cy /= selOrbs.length;
+    cz /= selOrbs.length;
 
-    this.clusterLines.geometry.dispose();
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-    this.clusterLines.geometry = geo;
+    const buf = this._clusterBuf;
+    let ptr = 0;
+    for (let i = 0; i < selOrbs.length; i++) {
+      const p = selOrbs[i].mesh.position;
+      buf[ptr++] = cx;  buf[ptr++] = cy;  buf[ptr++] = cz;
+      buf[ptr++] = p.x; buf[ptr++] = p.y; buf[ptr++] = p.z;
+    }
+
+    const posAttr = this.clusterLines.geometry.attributes.position;
+    posAttr.needsUpdate = true;
+    this.clusterLines.geometry.setDrawRange(0, selOrbs.length * 2);
     this.clusterLines.visible = true;
 
-    this.centroidMarker.position.copy(center);
+    this.centroidMarker.position.set(cx, cy, cz);
     this.centroidMarker.visible = true;
   }
 
@@ -806,30 +898,44 @@ export class Stage3D {
     if (!isSpatial || !store.settings.showCollisions || collisions.length === 0) {
       this.collisionLines.visible = false;
       this.collisionMarkers.visible = false;
+      this.requestRender(160);
       return;
     }
 
-    const pts = [];
-    collisions.forEach((c) => {
-      pts.push(c.posA.x, c.posA.y, c.posA.z, c.posB.x, c.posB.y, c.posB.z);
-      const mid = c.posA.clone().add(c.posB).multiplyScalar(0.5);
+    if (collisions.length > this._colMaxPairs) {
+      this._colMaxPairs = collisions.length + 8;
+      this._colBuf = new Float32Array(this._colMaxPairs * 2 * 3);
+      this.collisionLines.geometry.setAttribute("position", new THREE.BufferAttribute(this._colBuf, 3));
+    }
+
+    const buf = this._colBuf;
+    let ptr = 0;
+    for (let i = 0; i < collisions.length; i++) {
+      const c = collisions[i];
+      buf[ptr++] = c.posA.x; buf[ptr++] = c.posA.y; buf[ptr++] = c.posA.z;
+      buf[ptr++] = c.posB.x; buf[ptr++] = c.posB.y; buf[ptr++] = c.posB.z;
+
       const baseScale = 0.14 + c.severity * 0.14;
       const marker = new THREE.Mesh(
         this._colMarkerGeo,
         c.isLowMud ? this._colMatMud : this._colMatWarn
       );
-      marker.position.copy(mid);
+      marker.position.set(
+        (c.posA.x + c.posB.x) * 0.5,
+        (c.posA.y + c.posB.y) * 0.5,
+        (c.posA.z + c.posB.z) * 0.5
+      );
       marker.userData.baseScale = baseScale;
       marker.scale.setScalar(baseScale);
       this.collisionMarkers.add(marker);
-    });
+    }
 
-    this.collisionLines.geometry.dispose();
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-    this.collisionLines.geometry = geo;
+    const posAttr = this.collisionLines.geometry.attributes.position;
+    posAttr.needsUpdate = true;
+    this.collisionLines.geometry.setDrawRange(0, collisions.length * 2);
     this.collisionLines.visible = true;
     this.collisionMarkers.visible = true;
+    this.requestRender(300);
   }
 
   getPickableMeshes({ includeLocked = false } = {}) {
@@ -851,6 +957,7 @@ export class Stage3D {
       fromTarget: this.controls.target.clone(),
       toTarget: targetLook.clone(),
     };
+    this.requestRender(300);
   }
 
   focusOnTracks(items = []) {
@@ -897,6 +1004,7 @@ export class Stage3D {
     this.camera.position.set(...v.pos);
     this.controls.target.set(...v.target);
     this.controls.update();
+    this.requestRender(300);
   }
 
   attachContextLossHandler(onLost) {
@@ -919,10 +1027,12 @@ export class Stage3D {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.requestRender(300);
   }
 
   startLoop() {
     this._lastCamPos = this.camera.position.clone();
+    this._lastCamTarget = this.controls.target.clone();
 
     const tick = (now = performance.now()) => {
       requestAnimationFrame(tick);
@@ -933,39 +1043,70 @@ export class Stage3D {
         this._lastFrameTime = now;
       }
 
+      let sceneChanged = this._needsRender || now < this._renderUntil;
+      this._needsRender = false;
+
       if (this._camAnim) {
         const t = Math.min(1, (now - this._camAnim.startTime) / this._camAnim.durationMs);
         const ease = 1 - Math.pow(1 - t, 3);
         this.camera.position.lerpVectors(this._camAnim.fromPos, this._camAnim.toPos, ease);
         this.controls.target.lerpVectors(this._camAnim.fromTarget, this._camAnim.toTarget, ease);
         if (t >= 1) this._camAnim = null;
+        sceneChanged = true;
       }
 
       this.controls.update();
-      const camMoved = this._lastCamPos.distanceToSquared(this.camera.position) > 1e-6;
-      if (camMoved) this._lastCamPos.copy(this.camera.position);
+      const camMoved =
+        this._lastCamPos.distanceToSquared(this.camera.position) > 1e-6 ||
+        this._lastCamTarget.distanceToSquared(this.controls.target) > 1e-6;
+      if (camMoved) {
+        this._lastCamPos.copy(this.camera.position);
+        this._lastCamTarget.copy(this.controls.target);
+        sceneChanged = true;
+      }
+
+      const hadDirty =
+        this._dirtyAllOrbs ||
+        this._dirtyMacro ||
+        this._dirtyCluster ||
+        this._dirtyEq ||
+        this._dirtyOrbIds.size > 0;
+      if (hadDirty) {
+        this.flushDirty();
+        sceneChanged = true;
+      }
 
       const isSpatial = store.viewMode === "mix" || store.viewMode === "macro";
       if (isSpatial) {
-        if (this.centroidMarker.visible) this.centroidMarker.rotation.y += 0.02;
+        const isPlaying = Boolean(store.isPlaying);
+        const animateMarkers = isPlaying || now < this._renderUntil;
 
-        if (this.collisionMarkers.visible && this.collisionMarkers.children.length > 0) {
+        if (this.centroidMarker.visible && animateMarkers) {
+          this.centroidMarker.rotation.y += 0.02;
+          sceneChanged = true;
+        }
+
+        if (this.collisionMarkers.visible && this.collisionMarkers.children.length > 0 && animateMarkers) {
           const pulse = 1 + Math.sin(now * 0.007) * 0.18;
           for (let i = 0; i < this.collisionMarkers.children.length; i++) {
             const m = this.collisionMarkers.children[i];
             m.rotation.y -= 0.03;
             m.scale.setScalar((m.userData.baseScale || 0.18) * pulse);
           }
+          sceneChanged = true;
         }
 
         let anyMoving = false;
         const anySolo = store.tracks.some((t) => t.solo);
-        const liveSilenceFade = Boolean(store.settings.autoFadeSilent && store.isPlaying);
+        const liveSilenceFade = Boolean(store.settings.autoFadeSilent && isPlaying);
+        const trackMasking = store.mixAnalysis?.trackMasking;
 
-        for (const item of store.tracks) {
+        for (let i = 0; i < store.tracks.length; i++) {
+          const item = store.tracks[i];
           if (!store.flashFreeze) {
             const m = item.meter || 0;
             item.smoothMeter += (m - item.smoothMeter) * 0.25;
+            if (item.smoothMeter < 0.0005 && m === 0) item.smoothMeter = 0;
             item.peakEnv = m > (item.peakEnv || 0)
               ? item.peakEnv + (m - item.peakEnv) * 0.60
               : (item.peakEnv || 0) * 0.94;
@@ -979,35 +1120,37 @@ export class Stage3D {
           }
 
           const hasFreshCarve = Boolean(item._lastCarve && now - item._lastCarve.at < 2400);
+          const hasPulsingAura = isPlaying && Boolean(trackMasking?.[item.id]?.severity >= 0.34);
           const needsSync =
             camMoved ||
             liveSilenceFade ||
             hasFreshCarve ||
+            hasPulsingAura ||
             item._isSilentHidden ||
             item.smoothMeter > 0.002 ||
             item.meter > 0.002 ||
-            Math.abs((item.crestScale ?? 1) - 1) > 0.01 ||
-            item.locked;
+            Math.abs((item.crestScale ?? 1) - 1) > 0.01;
 
           if (needsSync) {
             const orb = this.orbs.get(item.id);
-            if (orb && orb.group.visible) {
-              orb.sync(this.camera, anySolo);
+            if (orb && (orb.group.visible || item._isSilentHidden)) {
+              if (orb.sync(this.camera, anySolo)) sceneChanged = true;
             }
           }
           if (item.meter > 0.01) anyMoving = true;
         }
 
         if (store.viewMode === "macro" && this.virtualMacroOrbs.size > 0) {
-          this.syncMacroSceneState();
+          if (anyMoving || camMoved) this.syncMacroSceneState();
           this.virtualMacroOrbs.forEach((vOrb) => {
             if (!vOrb.group.visible) return;
             const it = vOrb.item;
             if (!store.flashFreeze) {
               it.smoothMeter += ((it.meter || 0) - (it.smoothMeter || 0)) * 0.25;
+              if (it.smoothMeter < 0.0005 && !it.meter) it.smoothMeter = 0;
             }
-            if (camMoved || (it.smoothMeter || 0) > 0.002 || (it.meter || 0) > 0.002 || vOrb.isGhost) {
-              vOrb.sync(this.camera, anySolo);
+            if (camMoved || (it.smoothMeter || 0) > 0.002 || (it.meter || 0) > 0.002) {
+              if (vOrb.sync(this.camera, anySolo)) sceneChanged = true;
             }
           });
         }
@@ -1023,7 +1166,9 @@ export class Stage3D {
         }
       }
 
-      this.renderer.render(this.scene, this.camera);
+      if (sceneChanged) {
+        this.renderer.render(this.scene, this.camera);
+      }
     };
     tick();
   }

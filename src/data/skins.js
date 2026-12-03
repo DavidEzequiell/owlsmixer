@@ -228,4 +228,42 @@ export const SKINS = {
       sphereFlatShading: false,
     }
   },
+  ubuntu_yaru: {
+    name: "Ubuntu Desktop (Yaru Dark)",
+    ui: {
+      "--bg-app": "#1d1d1d",
+      "--bg-panel": "#262626",
+      "--bg-card": "#303030",
+      "--bg-card-hover": "#3a3a3a",
+      "--bg-card-selected": "#4a1f36",
+      "--bg-control": "#353535",
+      "--bg-control-hover": "#424242",
+      "--border": "#3c3c3c",
+      "--border-strong": "#525252",
+      "--text-main": "#f2f2f2",
+      "--text-muted": "#aea79f",
+      "--accent": "#e95420",
+      "--accent-hover": "#c74314",
+    },
+    scene: {
+      skyClouds: false,
+      bg: 0x22081b,          // Aubergine profundo clásico de Ubuntu
+      fogDensity: 0.015,
+      boxLines: 0x77216f,    // Canonical Aubergine
+      floorMain: 0x5e2750,
+      floorSub: 0x33122b,
+      backMain: 0x542248,
+      backSub: 0x2d0f25,
+      centerLine: 0xe95420,  // Ubuntu Orange oficial
+      clusterLine: 0xf47a4c,
+      reverbCube: 0x9c4191,
+      spkCab: 0x2c2c2c,      // Warm Dark Grey Yaru
+      spkCone: 0x141414,
+      spkRim: 0xe95420,
+      accentLight: 0xe95420,
+      sphereRoughness: 0.25,
+      sphereMetalness: 0.12,
+      sphereFlatShading: false,
+    }
+  },
 };

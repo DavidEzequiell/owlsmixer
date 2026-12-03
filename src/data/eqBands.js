@@ -261,13 +261,23 @@ export function computeEqLowCutScale(bands, { baseY = 0 } = {}) {
 }
 
 // Elige la mejor banda Bell para hacer Carve (deja 1 para HPF, 6-7 para Tilt Y y 8 para Aire Z)
-export function pickCarveBandSlot(bands, targetHz) {
-  if (!Array.isArray(bands) || bands.length === 0) return 2;
+export const TILT_Y_BAND_INDICES = [5, 6]; // B6 Low-Shelf + B7 High-Shelf en EQ Eight
 
-  // 1) Si ya hay una banda Bell/Shelf activa cerca (±35% en Hz), profundizar esa misma
+// Elige la mejor banda Bell para hacer Carve protegiendo B6/B7 (Tilt Y) y B8 (Aire Z).
+// Devuelve -1 si todas las bandas seguras (B1..B5) están ocupadas y no hay recorte cercano reutilizable.
+export function pickCarveBandSlot(bands, targetHz, { protectTiltY = true } = {}) {
+  if (!Array.isArray(bands) || bands.length === 0) return -1;
+
+  const isProtected = (idx) => {
+    if (!protectTiltY || bands.length < 7) return false;
+    return idx === 5 || idx === 6 || idx === 7;
+  };
+
+  // 1) Si ya hay una banda Bell/Shelf activa cerca (±0.45 oct) en slots seguros, profundizar esa misma
   const nearIdx = bands.findIndex(
     (b, idx) =>
-      idx !== 7 &&
+      !isProtected(idx) &&
+      b &&
       b.on &&
       b.type >= EQ_FILTER_TYPES.LOW_SHELF &&
       b.type <= EQ_FILTER_TYPES.HIGH_SHELF &&
@@ -275,16 +285,25 @@ export function pickCarveBandSlot(bands, targetHz) {
   );
   if (nearIdx !== -1) return nearIdx;
 
-  // 2) Banda apagada: prioriza Banda 5 (idx 4, libre tras Quick EQ), luego 4, 3, 2; deja Tilt (6-7) y HPF/Air (1, 8) al final
-  for (const idx of [4, 3, 2, 1, 5, 6, 0, 7]) {
+  // 2) Banda apagada en slots seguros: prioriza B5 (idx 4), luego B4, B3, B2, y B1 al final
+  const candidateOrder = protectTiltY && bands.length >= 7
+    ? [4, 3, 2, 1, 0]
+    : [4, 3, 2, 1, 5, 6, 0, 7];
+
+  for (const idx of candidateOrder) {
     if (bands[idx] && !bands[idx].on) return idx;
   }
 
-  // 3) Fallback: la banda Bell/Shelf más cercana
-  let bestIdx = 2;
+  // 3) Si Tilt Y está protegido, NO pisar B6/B7 ni B8: avisar que no quedan slots libres
+  if (protectTiltY && bands.length >= 7) {
+    return -1;
+  }
+
+  // Fallback para EQs chicos (<7 bandas)
+  let bestIdx = 0;
   let bestDist = Infinity;
   bands.forEach((b, idx) => {
-    if (b.type >= EQ_FILTER_TYPES.LOW_SHELF && b.type <= EQ_FILTER_TYPES.HIGH_SHELF) {
+    if (b && b.type >= EQ_FILTER_TYPES.LOW_SHELF && b.type <= EQ_FILTER_TYPES.HIGH_SHELF) {
       const d = Math.abs(Math.log2(Math.max(20, b.freqHz) / Math.max(20, targetHz)));
       if (d < bestDist) { bestDist = d; bestIdx = idx; }
     }

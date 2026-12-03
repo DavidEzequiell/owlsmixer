@@ -827,7 +827,8 @@ export class Interaction3D {
         }
       }
 
-      if (this.dragMoved && this.dragBeforeSnapshot) {
+      const didMove = this.dragMoved;
+      if (didMove && this.dragBeforeSnapshot) {
         store.pushHistory(this.dragBeforeSnapshot);
       }
       this.dragBeforeSnapshot = null;
@@ -836,6 +837,10 @@ export class Interaction3D {
       this.stage.controls.enabled = true;
       dom.style.cursor = "default";
       this.hideDragTooltip();
+
+      if (didMove) {
+        store.emit("request-mix-analysis");
+      }
     });
 
     dom.addEventListener("wheel", (e) => {
@@ -852,11 +857,12 @@ export class Interaction3D {
 
         if (!this.wheelBeforeSnapshot) this.wheelBeforeSnapshot = store.captureSnapshot();
         clearTimeout(this.wheelHistoryTimer);
-        this.wheelHistoryTimer = setTimeout(() => {
+          this.wheelHistoryTimer = setTimeout(() => {
           if (this.wheelBeforeSnapshot) {
             store.pushHistory(this.wheelBeforeSnapshot);
             this.wheelBeforeSnapshot = null;
           }
+          store.emit("request-mix-analysis");
         }, 400);
 
         const stripIdx = hit.object.userData.eqStripIndex;
